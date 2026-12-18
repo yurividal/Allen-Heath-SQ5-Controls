@@ -30,7 +30,7 @@ Open <http://127.0.0.1:8051/>. Needs Python >= 3.11 and `aiohttp` (`pip install 
 | Flow | Port | Notes |
 | :--- | :--- | :--- |
 | bridge -> desk | TCP 51326 | MixPad protocol. Keepalive every 1 s; the desk answers each with a ~97 kB state blob (~100 kB/s). |
-| desk -> bridge | UDP, ephemeral | Meter stream to the port announced in the handshake. Format not decoded. |
+| desk -> bridge | UDP, ephemeral | Meter stream to the port announced in the handshake, about 150 datagrams/s (6 frame types at 25 Hz). Unsolicited inbound UDP: a host firewall must allow it from the desk. |
 | bridge -> broadcast | UDP 51320 | `SQ Find` discovery (Setup > Connection > Find). Same L2 segment only. |
 | browser -> bridge | TCP 8051 | HTTP + WebSocket. Cross-origin WebSocket requests are refused. |
 
@@ -70,7 +70,7 @@ Settings (last target, talkback) are saved to `~/.config/sqsurface/state.json` (
 | Channel / mix / DCA name and LCD colour | Read + write (names 6 chars on write). |
 | **Surface layers A-F (strip assign)** | **Read live from the desk.** Not writable: change it on the console. |
 | Input / output patch | Read live from the desk (input source per channel; output table with slots 1-12 taken as the local XLR outputs, higher slots unmapped). Write is send-only. |
-| **Meters** | **Dummy mode only.** The desk's UDP meter format is undecoded. |
+| Meters | Inputs 1-48 (level, gate and compressor gain reduction), Aux 1-12, LR, matrix 1-3 (post fader). Decoded on an SQ-5; see `Engine._on_meter`. Stereo inputs, FX returns and groups are not decoded. |
 | SoftKey assignment | Read live from the desk. Decoded functions: Mute Group, Global Tap Tempo (display only), Unassigned; codes inferred from the factory layout. Other functions show their raw code. |
 | Groups, FX send masters, FX returns 5-8, matrix strips | Shown on layers with fader/mute read; their parameter writes are unverified. |
 | Pre Fade, Assign, Library, GEQ / Fader Flip, FX engines, send on/off and pre/post, DCA / mute-group membership, comp attack/release/knee, matrix, FX returns 5-8, stereo inputs beyond 3 strips, shows, SQ-Drive, AMM, tap tempo | Not in the protocol map. Keys are drawn but disabled. |

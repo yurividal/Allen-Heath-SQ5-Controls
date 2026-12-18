@@ -32,6 +32,8 @@ BLOB_GUARD_S = 1.5  # ignore blob values this long after a live (DSP or local) u
 SCENE_COUNT = 300
 TALK_LATCH_S = 0.5  # talk key: shorter press latches, longer press is momentary (desk behaviour)
 METER_HZ = 15
+METER_INPUTS, METER_BUSES = 0x06, 0x07  # UDP meter frame types (see Engine._on_meter)
+METER_BUS_ORDER = [f"mix{n}" for n in range(1, 13)] + ["lr"] + [f"mtx{n}" for n in range(1, 4)]
 
 # Talkback routing targets (wire ids from the reference library).
 TB_TARGETS: dict[str, int] = {
@@ -80,6 +82,9 @@ class Engine:
         self.monitor_on = False
         self.monitor: deque[str] = deque(maxlen=400)
         self.meter_packets = 0
+        self._meter_v: dict[str, float] = {}
+        self._meter_gr: dict[str, list[float]] = {}
+        self._meter_sent = 0.0
         self._reset_state()
 
     # ── snapshot / reset ────────────────────────────────────────────────────
@@ -306,10 +311,44 @@ class Engine:
             self._on_channel_info(f.payload)
 
     def _on_meter(self, data: bytes) -> None:
-        # UDP meter payload format is not decoded upstream. Count packets so the UI can say so.
+        """UDP meter stream. Each datagram is one header frame: 7f [type] [len u32LE] then u16LE words,
+        level = (word - 0x8000) / 256 dB on the desk's meter scale (0 = nominal, +18 = clip).
+
+        Decoded on an SQ-5 (fw 1.6.0) by playing a known source and comparing with its routing:
+          type 0x06  48 inputs x 11 words: [0] input level, [8] gate gain, [9] compressor gain
+                     (both <= 0 dB while reducing); the other level points are not identified.
+          type 0x07  9-word records, two (L, R) per bus: Aux 1-12, then LR, then matrix 1-3;
+                     [6] is the level after the master fader and mute.
+        Types 0x09, 0x16, 0x17 and 0x18 are not decoded (stereo inputs and FX returns are among them).
+        """
         self.meter_packets += 1
-        if self.monitor_on and self.meter_packets % 50 == 1:
-            self._mon("UDP", data, f"(meter packet #{self.meter_packets}, {len(data)} bytes, format unknown)")
+        if self.monitor_on and self.meter_packets % 500 == 1:
+            self._mon("UDP", data[:32], f"(meter packet #{self.meter_packets}, {len(data)} bytes)")
+        if len(data) < 6 or data[0] != p.MARKER:
+            return
+        kind, body = data[1], memoryview(data)[6:]
+
+        def db(word: int) -> float:
+            return (int.from_bytes(body[word * 2 : word * 2 + 2], "little") - 0x8000) / 256
+
+        if kind == METER_INPUTS and len(body) >= 48 * 11 * 2:
+            for ch in range(48):
+                sid, w = f"ip{ch + 1}", ch * 11
+                vals = self.values.get(sid, {})
+                self._meter_v[sid] = round(max(-80.0, db(w)), 1)
+                # The desk reports a gate gain even with the gate switched out, so check the switch.
+                self._meter_gr[sid] = [round(max(0.0, -db(w + 8)), 1) if vals.get("gate.on") else 0.0, round(max(0.0, -db(w + 9)), 1) if vals.get("comp.on") else 0.0]
+        elif kind == METER_BUSES and len(body) >= 32 * 9 * 2:
+            for n, sid in enumerate(METER_BUS_ORDER):
+                self._meter_v[sid] = round(max(-80.0, db(n * 18 + 6), db(n * 18 + 15)), 1)  # louder of L and R
+        else:
+            return
+        now = time.monotonic()
+        if now - self._meter_sent >= 1 / METER_HZ:
+            self._meter_sent = now
+            if not self.conn["meters"]:
+                self._set_conn(meters=True)
+            self._emit({"t": "m", "v": self._meter_v, "gr": self._meter_gr})
 
     def _build_blob_plan(self) -> list[tuple[Strip, Param, int, str]]:
         plan: list[tuple[Strip, Param, int, str]] = []

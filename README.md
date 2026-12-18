@@ -119,7 +119,8 @@ base64 -w0 sq5.jks
 
 - **Every control acts on the live desk immediately.** Try it off-air first.
 - There is **no password**. Anyone on your network who can reach the PC can move your faders. Use a trusted network only.
-- Level meters only move in practice mode; the desk's meter data is not decoded yet.
+- Level meters work for input channels, the 12 mixes and LR. Stereo inputs and FX returns have no meters yet.
+- Meters arrive from the desk as UDP. If they stay dark on a PC, its firewall is blocking them: allow incoming UDP from the mixer's address.
 - Not everything is covered. See [docs/TECHNICAL.md](docs/TECHNICAL.md) for the full list, the network ports and protocol notes.
 
 ## Credits and disclaimer

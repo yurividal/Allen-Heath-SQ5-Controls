@@ -594,7 +594,7 @@
         "div.col.grow",
         {},
         ...SETS[tab.meters].map((row) => h("div.mrow", {}, scale(), ...row.map(bar), scale())),
-        S.conn.meters ? null : note("No metering from a real desk yet: its meter stream has not been decoded.")
+        S.conn.meters ? null : note("No meter data is arriving from the desk. A firewall on this computer may be blocking it (UDP from the desk).")
       )
     )];
   }
