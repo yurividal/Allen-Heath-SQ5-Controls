@@ -153,6 +153,9 @@ function apply(m) {
       Object.assign(S.cfg, m.v);
       fire('cfg');
       break;
+    case 'toast':
+      fire('toast', m.text);
+      break;
     case 'm':
       S.meters = m;
       fire('meters');

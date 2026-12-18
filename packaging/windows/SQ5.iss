@@ -3,7 +3,7 @@
 ; Output: dist\SQ5-Setup-<version>.exe
 
 #define AppName "SQ5"
-#define AppVersion "1.1.1"
+#define AppVersion "1.1.2"
 #define AppExe "SQ5.exe"
 
 [Setup]

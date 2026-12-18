@@ -481,9 +481,11 @@ class Engine:
 
     def _on_channel_info(self, pl: bytes) -> None:
         # Scene list: header 02 02 xx 00 00 00 00, then 300 records [flag][name:16][pad].
-        if pl[0] == 0x02 and pl[1] == 0x02 and len(pl) >= 7 + 18:
-            count = min(SCENE_COUNT, (len(pl) - 7) // 18)
-            for i in range(count):
+        # This frame type also carries short periodic status frames (55 to 159 bytes of binary data)
+        # whose first bytes vary; one starting 02 02 must not be read as a scene list, so require
+        # the full list length.
+        if pl[0] == 0x02 and pl[1] == 0x02 and len(pl) >= 7 + SCENE_COUNT * 18:
+            for i in range(SCENE_COUNT):
                 off = 7 + i * 18
                 stored = pl[off] != 0
                 name = pl[off + 1 : off + 17].split(b"\0", 1)[0].decode("ascii", "replace").rstrip()
@@ -493,8 +495,9 @@ class Engine:
         # Scene rename record: 00 02 18 <id> 40 00 00 <name:16>
         if len(pl) >= 23 and pl[0] == 0x00 and pl[1] == 0x02 and pl[2] == 0x18 and pl[4] == 0x40:
             sid = pl[3]
-            name = pl[7:23].split(b"\0", 1)[0].decode("ascii", "replace").rstrip()
-            if name:
+            raw = pl[7:23].split(b"\0", 1)[0]
+            name = raw.decode("ascii", "replace").rstrip()
+            if name and all(0x20 <= c < 0x7F for c in raw):  # a real name, not a status frame that happens to match
                 self.scenes[sid] = name
                 self._emit({"t": "scene", "n": sid + 1, "name": name})
             return
@@ -567,8 +570,20 @@ class Engine:
         self._pending_go = None
         self._send(p.raw_dsp(0x00, 0x02, 0x13, 0x00, 0x00, 0x00, 0x00))
 
+    def _scene_write_ok(self, sid: int, what: str) -> bool:
+        """Store, delete and rename carry the scene id in one byte in every known capture. How the
+        desk encodes ids above 255 is not known, and sending the low byte alone would hit a
+        different scene (297 would land on 41), so refuse instead of guessing."""
+        if sid <= 0xFF:
+            return True
+        log.warning("scene %s refused for scene %d: only scenes 1-256 are supported", what, sid + 1)
+        self._emit({"t": "toast", "text": f"Scene {what} from the app works for scenes 1-256 only. Use the desk for scene {sid + 1}."})
+        return False
+
     def scene_store(self, n: int) -> None:
         sid = self._sid(n)
+        if not self._scene_write_ok(sid, "store"):
+            return
         self._send(p.raw_dsp(0x00, 0x02, 0x1B, sid & 0xFF, sid >> 8, 0xFF, 0xFF))
         frame = p.raw_dsp(0x00, 0x02, 0x0C, sid & 0xFF, 0x20, 0x00, 0x00)
         asyncio.get_running_loop().call_later(0.2, self._send, frame)
@@ -579,12 +594,16 @@ class Engine:
 
     def scene_delete(self, n: int) -> None:
         sid = self._sid(n)
+        if not self._scene_write_ok(sid, "delete"):
+            return
         self._send(p.raw_dsp(0x00, 0x02, 0x17, sid & 0xFF, 0x20, 0x00, 0x00))
         self.scenes[sid] = None
         self._emit({"t": "scene", "n": sid + 1, "name": None})
 
     def scene_rename(self, n: int, name: str) -> None:
         sid = self._sid(n)
+        if not self._scene_write_ok(sid, "rename"):
+            return
         clean = name.encode("ascii", "ignore")[:16]
         payload = bytes((0x00, 0x02, 0x18, sid & 0xFF, 0x40, 0x00, 0x00)) + clean.ljust(17, b"\0")
         self._send(p.encode_frame(p.Sub.CHANNEL_INFO, payload))
