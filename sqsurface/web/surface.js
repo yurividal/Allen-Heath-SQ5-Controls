@@ -326,7 +326,28 @@ function stripColumn(id, { master = false } = {}) {
   const mute = key('Mute', 'k-mute', () => toggle(id, 'mute'));
   const sel = key('Sel', 'k-sel', () => (ui.armed ? blockAction('all', id) : setUi('sel', id)));
   const pafl = key('PAFL', 'k-pafl', () => toggle(id, 'pafl'));
-  if (has(id, 'mute')) stripScope.bind(id, 'mute', (v) => lit(mute, v, '#ff3b30'));
+  if (has(id, 'mute')) {
+    // Like the desk: the Mute key flashes while a DCA or Mute Group this strip belongs to is muting it.
+    const paintMute = () => {
+      const [dca, mg] = S.groups[id] || [0, 0];
+      let held = false;
+      for (let n = 0; n < 8; n++) held = held || !!((dca >> n) & 1 && val(`dca${n + 1}`, 'mute')) || !!((mg >> n) & 1 && val(`mg${n + 1}`, 'on'));
+      lit(mute, val(id, 'mute'), '#ff3b30');
+      if (held && !mute.classList.contains('flash')) {
+        // Start every key at the same point of the 1 s cycle so they all flash together.
+        const d = `-${Math.round(performance.now() % 1000)}ms`;
+        mute.style.animationDelay = d;
+        mute.style.webkitAnimationDelay = d;
+      }
+      mute.classList.toggle('flash', held);
+    };
+    stripScope.bind(id, 'mute', paintMute);
+    if (!/^(dca|mg)/.test(id)) {
+      for (let n = 1; n <= 8; n++) (stripScope.bind(`dca${n}`, 'mute', paintMute), stripScope.bind(`mg${n}`, 'on', paintMute));
+      stripScope.on('grp', (s) => s === id && paintMute());
+      stripScope.on('snap', paintMute);
+    }
+  }
   if (has(id, 'pafl')) stripScope.bind(id, 'pafl', (v) => lit(pafl, v, '#ffd60a'));
   else pafl.disabled = true;
   const paintSel = () => lit(sel, ui.sel === id, '#3ddc5a');

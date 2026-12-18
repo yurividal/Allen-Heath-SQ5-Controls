@@ -59,6 +59,7 @@ class Engine:
         # Read from the desk: surface layers (6 x 32 strip ids) and LCD colours ('#rrggbb' | None).
         self.layers: list[list[str | None]] | None = None
         self.colors: dict[str, str | None] = {}
+        self.groups: dict[str, list[int]] = {}  # strip id -> [DCA membership bits, mute group bits]
         self.softkeys: list[Msg] | None = None
         self.patch: Msg | None = None
         # (source type, socket) per input strip, following the desk's input patch (None: no preamp).
@@ -97,6 +98,7 @@ class Engine:
         self.talk = None
         self.layers = None
         self.colors = {}
+        self.groups = {}
         self.softkeys = None
         self.patch = None
         self._pre_idx = {}
@@ -116,6 +118,7 @@ class Engine:
             "talk": self.talk,
             "layers": self.layers,
             "colors": self.colors,
+            "groups": self.groups,
             "softkeys": self.softkeys,
             "patch": self.patch,
             "conn": self.conn,
@@ -461,6 +464,12 @@ class Engine:
             if s.id not in self.colors or self.colors[s.id] != color:
                 self.colors[s.id] = color
                 self._emit({"t": "color", "s": s.id, "v": color})
+            if s.kind not in ("dca", "mg"):
+                # Group membership, one bit per group (bit 0 = group 1). Read off a real SQ-5.
+                grp = [blob[base + pm.CH_DCA_MASK], blob[base + pm.CH_MG_MASK]]
+                if self.groups.get(s.id) != grp:
+                    self.groups[s.id] = grp
+                    self._emit({"t": "grp", "s": s.id, "v": grp})
 
     def _parse_layers(self, blob: bytes) -> None:
         """Surface strip layout (Setup > Surface > Strip Assign on the desk)."""

@@ -23,6 +23,16 @@ label { color: var(--teal); font-weight: 600; }
 .key { --lit: #fff; font: 600 10px/1.05 inherit; font-family: inherit; color: #1a1d20; background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); border: 1px solid #000; border-radius: 4px; min-width: 44px; height: 26px; padding: 0 5px; cursor: pointer; box-shadow: 0 2px 0 #000, inset 0 1px 0 #fff8; }
 .key:active { transform: translateY(1px); box-shadow: 0 1px 0 #000; }
 .key.lit { background: radial-gradient(circle at 50% 35%, #fff, var(--lit) 55%); box-shadow: 0 0 12px var(--lit), 0 2px 0 #000; }
+/* Muted by a DCA or Mute Group: the Mute key flashes once a second. Timing measured frame by frame
+   from video of a real SQ: muted by the group only = lit 4/30 s, dark 26/30 s; also muted on its own =
+   lit 22/30 s, dark 8/30 s. Both light up at the same instant.
+   Every step names both looks: with steps(1) a keyframe left empty is skipped, not shown as dark. */
+.key.flash { --lit: #ff3b30; -webkit-animation: grpflash 1s steps(1) infinite; animation: grpflash 1s steps(1) infinite; }
+.key.lit.flash { -webkit-animation-name: grpflash2; animation-name: grpflash2; }
+@-webkit-keyframes grpflash { 0% { background: radial-gradient(circle at 50% 35%, #fff, var(--lit) 55%); box-shadow: 0 0 12px var(--lit), 0 2px 0 #000; } 13.33% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } 100% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } }
+@keyframes grpflash { 0% { background: radial-gradient(circle at 50% 35%, #fff, var(--lit) 55%); box-shadow: 0 0 12px var(--lit), 0 2px 0 #000; } 13.33% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } 100% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } }
+@-webkit-keyframes grpflash2 { 0% { background: radial-gradient(circle at 50% 35%, #fff, var(--lit) 55%); box-shadow: 0 0 12px var(--lit), 0 2px 0 #000; } 73.33% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } 100% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } }
+@keyframes grpflash2 { 0% { background: radial-gradient(circle at 50% 35%, #fff, var(--lit) 55%); box-shadow: 0 0 12px var(--lit), 0 2px 0 #000; } 73.33% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } 100% { background: linear-gradient(#e2e6ea, var(--cap) 60%, var(--cap-dark)); box-shadow: 0 2px 0 #000; } }
 .key.disabled, .key:disabled { opacity: 0.38; cursor: not-allowed; }
 .key.k-sel { border-radius: 13px; background: linear-gradient(#bfe3d3, #7fbfa6 60%, #4f8f78); }
 .key.k-pafl { border-radius: 50%; width: 32px; min-width: 32px; height: 32px; font-size: 8px; padding: 0; }

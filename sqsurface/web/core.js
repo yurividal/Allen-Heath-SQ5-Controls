@@ -15,6 +15,7 @@ export const S = {
   layers: null, // surface layers as read from the desk: 6 x 32 strip ids
   softkeys: null, // SoftKey assignments as read from the desk (16 keys)
   patch: null, // { in: {ip1: 'Local 1'}, out: [{i, s, lr, txt}] } as read from the desk
+  groups: {}, // id -> [DCA membership bits, mute group bits]
   colors: {}, // LCD colours as read from the desk: id -> '#rrggbb' | null (none)
   cfg: {}, // persisted, shared UI settings: softkeys, talkback
   meters: { v: {}, gr: {} },
@@ -100,7 +101,7 @@ function apply(m) {
       fire('hello');
       break;
     case 'snap':
-      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
+      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, groups: m.groups ?? {}, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
       fire('snap');
       break;
     case 'batch':
@@ -113,6 +114,10 @@ function apply(m) {
     case 'name':
       S.names[m.s] = m.v;
       fire('name', m.s);
+      break;
+    case 'grp':
+      S.groups[m.s] = m.v;
+      fire('grp', m.s);
       break;
     case 'color':
       S.colors[m.s] = m.v;

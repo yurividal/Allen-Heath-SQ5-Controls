@@ -105,6 +105,8 @@ class DummyDesk:
         for i in range(48):  # Ip1-48 from local sockets 1-48
             o = 884 + i * 336
             self.blob[o + pm.CH_SRC_OFF : o + pm.CH_SRC_OFF + 3] = bytes((i, 0, 1))
+            if i < 16:  # practice grouping: Ip1-8 in Mute Group 1 and DCA 1, Ip9-16 in Mute Group 2 and DCA 2
+                self.blob[o + pm.CH_DCA_MASK] = self.blob[o + pm.CH_MG_MASK] = 1 << (i // 8)
         self.blob[pm.OUT_PATCH_MARK : pm.OUT_PATCH_MARK + 4] = b"\x07\xa5\xa5\xa5"
         for slot in range(12):  # Aux 1-10 on outputs 1-10, LR on 11-12
             src, kind = (0x58 + slot, 0x0F) if slot < 10 else (0x68, 0x0F + slot - 10)

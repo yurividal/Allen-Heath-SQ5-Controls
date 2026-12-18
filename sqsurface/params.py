@@ -77,6 +77,7 @@ REGION_BASE: dict[str, tuple[int, int]] = {
 #   DCA record    : +0 rgb[3], +4 colour-set flag, +8 level u16, +10 mute, +11 name[8]
 #   Mute group rec: +8 on, +9 name[8]
 CH_COLOR_OFF, CH_COLOR_FLAG = 16, 20
+CH_DCA_MASK, CH_MG_MASK = 316, 320  # membership bits: bit 0 = DCA 1 / Mute Group 1
 GRP_COLOR_FLAG = 4
 GRP_NAME_OFF = {"dca": 11, "mg": 9}
 CH_BLOCKS = 0x7A  # channel blocks exist for addresses 0x00..0x79

@@ -38,22 +38,25 @@
     ws && ws.readyState === 1 && ws.send(JSON.stringify(msg));
   }
   function apply(m) {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h;
     switch (m.t) {
       case "hello":
         S.meta = m.meta, S.version = m.version || "", S.strips = Object.fromEntries(m.meta.strips.map((s) => [s.id, s])), S.cfg = m.ui || {}, fire("hello");
         break;
       case "snap":
-        Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: (_a = m.layers) != null ? _a : null, colors: (_b = m.colors) != null ? _b : {}, softkeys: (_c = m.softkeys) != null ? _c : null, patch: (_d = m.patch) != null ? _d : null }), fire("snap");
+        Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: (_a = m.layers) != null ? _a : null, colors: (_b = m.colors) != null ? _b : {}, groups: (_c = m.groups) != null ? _c : {}, softkeys: (_d = m.softkeys) != null ? _d : null, patch: (_e = m.patch) != null ? _e : null }), fire("snap");
         break;
       case "batch":
         for (let x of m.m) apply(x);
         break;
       case "p":
-        ((_g = (_e = S.values)[_f = m.s]) != null ? _g : _e[_f] = {})[m.k] = m.v, notify(m.s, m.k);
+        ((_h = (_f = S.values)[_g = m.s]) != null ? _h : _f[_g] = {})[m.k] = m.v, notify(m.s, m.k);
         break;
       case "name":
         S.names[m.s] = m.v, fire("name", m.s);
+        break;
+      case "grp":
+        S.groups[m.s] = m.v, fire("grp", m.s);
         break;
       case "color":
         S.colors[m.s] = m.v, fire("cfg");
@@ -269,6 +272,8 @@
         // SoftKey assignments as read from the desk (16 keys)
         patch: null,
         // { in: {ip1: 'Local 1'}, out: [{i, s, lr, txt}] } as read from the desk
+        groups: {},
+        // id -> [DCA membership bits, mute group bits]
         colors: {},
         // LCD colours as read from the desk: id -> '#rrggbb' | null (none)
         cfg: {},
@@ -1030,7 +1035,22 @@
     };
     stripScope.on("name", paintLcd), stripScope.on("cfg", paintLcd), stripScope.on("ui:view", paintLcd), target ? stripScope.bind(target.s, target.k, paintLcd) : paintLcd();
     let mute = key("Mute", "k-mute", () => toggle(id, "mute")), sel = key("Sel", "k-sel", () => ui.armed ? blockAction("all", id) : setUi("sel", id)), pafl = key("PAFL", "k-pafl", () => toggle(id, "pafl"));
-    has(id, "mute") && stripScope.bind(id, "mute", (v) => lit(mute, v, "#ff3b30")), has(id, "pafl") ? stripScope.bind(id, "pafl", (v) => lit(pafl, v, "#ffd60a")) : pafl.disabled = !0;
+    if (has(id, "mute")) {
+      let paintMute = () => {
+        let [dca, mg] = S.groups[id] || [0, 0], held = !1;
+        for (let n = 0; n < 8; n++) held = held || !!(dca >> n & 1 && val(`dca${n + 1}`, "mute")) || !!(mg >> n & 1 && val(`mg${n + 1}`, "on"));
+        if (lit(mute, val(id, "mute"), "#ff3b30"), held && !mute.classList.contains("flash")) {
+          let d = `-${Math.round(performance.now() % 1e3)}ms`;
+          mute.style.animationDelay = d, mute.style.webkitAnimationDelay = d;
+        }
+        mute.classList.toggle("flash", held);
+      };
+      if (stripScope.bind(id, "mute", paintMute), !/^(dca|mg)/.test(id)) {
+        for (let n = 1; n <= 8; n++) stripScope.bind(`dca${n}`, "mute", paintMute), stripScope.bind(`mg${n}`, "on", paintMute);
+        stripScope.on("grp", (s) => s === id && paintMute()), stripScope.on("snap", paintMute);
+      }
+    }
+    has(id, "pafl") ? stripScope.bind(id, "pafl", (v) => lit(pafl, v, "#ffd60a")) : pafl.disabled = !0;
     let paintSel = () => lit(sel, ui.sel === id, "#3ddc5a");
     stripScope.on("ui:sel", paintSel), paintSel();
     let pk = h("i.led.r"), sig = h("i.led.sig");
