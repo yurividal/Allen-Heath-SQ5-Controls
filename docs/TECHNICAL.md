@@ -101,9 +101,10 @@ sqsurface/dummy.py      simulated desk speaking the same protocol
 sqsurface/server.py     aiohttp HTTP + WebSocket hub, persistence
 sqsurface/tray.py       system tray launcher (Windows build)
 sqsurface/web/          core.js (state/link), surface.js (panel), screen.js (touchscreen), style.css,
-                        main.js (entry), legacy.js -> app.legacy.js (bundle for old browsers), manifest.json
+                        main.js (entry), touch.js (touch views), legacy.js -> app.legacy.js (bundle for old browsers), manifest.json
 tools/                  build_web.sh (rebuild app.legacy.js after any web change), make_icons.sh
 packaging/windows/      PyInstaller spec, Inno Setup script, build.ps1
+android/                Android app: WebView + the same Python package run with Chaquopy
 ```
 
 To add a parameter: one line in `params.py` (`_params()`), then reference its key in the UI.

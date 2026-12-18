@@ -10,6 +10,10 @@ hardware.
 | :---: | :---: |
 | ![Routing](docs/screenshot-routing.png) | ![Meters](docs/screenshot-meters.png) |
 
+On a phone or tablet the faders get their own larger view; swipe sideways for more channels:
+
+![Phone view](docs/screenshot-phone-faders.png)
+
 Screenshots are from practice mode.
 
 ## What it does
@@ -19,6 +23,8 @@ Screenshots are from practice mode.
 - Works with local and stage box inputs.
 - Practice mode: a simulated desk to learn on or try things safely.
 - Runs on a PC and can be opened from any tablet or phone on the same network, including old iPads.
+- Android app that talks to the desk directly, no PC needed.
+- Touch layout for phones and tablets: bigger faders, swipe sideways through the channels.
 
 ## Tested with
 
@@ -34,6 +40,27 @@ SQ-6 and SQ-7 use the same protocol but are **untested**. Other firmware version
    (tablet address, start with Windows, quit).
 
 The installer is not code-signed, so Windows SmartScreen may warn: choose *More info > Run anyway*.
+
+## Install on Android
+
+1. Download `SQ5-x.y.z.apk` from [Releases](../../releases/latest) on the phone and open it.
+   Android will ask you to allow installing from that source.
+2. Join the same Wi-Fi as the mixer and open SQ5. No PC is needed.
+
+Needs Android 7 or newer on a 64-bit phone or tablet. The app runs in landscape.
+
+## Touch layout
+
+On touch screens a rail on the left edge switches between three views:
+
+| View | Shows |
+| :--- | :--- |
+| **Faders** | The fader bank, drawn larger. Swipe sideways for more channels; the master stays on the right. |
+| **Top** | The upper half of the desk: screen, processing, EQ and soft keys. Swipe sideways. |
+| **Full** | The whole desk at once. |
+
+The rail also has the layer keys **A-F** and the **mix** button (sends on faders).
+Drag a fader up or down to move it. A sideways swipe never moves a fader.
 
 ## Connect to your desk
 
@@ -68,6 +95,25 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
 ```
 
 The installer lands in `dist\`. GitHub builds it automatically for every `v*` tag.
+
+## Build the Android app yourself
+
+Needs JDK 17, the Android SDK, Gradle 9.6+ and Python 3.13 on the build machine:
+
+```sh
+cd android
+gradle assembleRelease    # app/build/outputs/apk/release/app-release.apk
+```
+
+GitHub builds the APK on every push. By default it is signed with a throwaway key, so a new build
+will not install over an older one (uninstall first). To fix that, create a key once and add it as
+repository secrets `SQ5_KEYSTORE_B64` (the keystore file, base64), `SQ5_KEYSTORE_PASSWORD`,
+`SQ5_KEY_ALIAS` and `SQ5_KEY_PASSWORD`:
+
+```sh
+keytool -genkeypair -v -keystore sq5.jks -alias sq5 -keyalg RSA -keysize 4096 -validity 10000
+base64 -w0 sq5.jks
+```
 
 ## Good to know
 
