@@ -1,6 +1,6 @@
 [project]
 name = "sqsurface"
-version = "1.1.0"
+version = "1.1.1"
 description = "Browser replica of an Allen & Heath SQ-5 control surface over the (unofficial) MixPad protocol"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
