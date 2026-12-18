@@ -1,0 +1,655 @@
+"""Mixer state engine: turns desk frames into (strip, key, value) state and UI requests into frames.
+
+State conventions
+  values[strip][key] : engineering value (dB, Hz, ms, bool, enum code) or None = unknown
+  level off          : protocol.LEVEL_OFF (-100.0)
+  scenes             : 1-based numbers in the API, 0-based ids on the wire
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections import deque
+from collections.abc import Callable
+from typing import Any
+
+from . import params as pm
+from . import protocol as p
+from .client import SQClient, Version, discover
+from .dummy import DummyDesk
+from .params import Param, Registry, Strip
+
+log = logging.getLogger("sqsurface.engine")
+
+Msg = dict[str, Any]
+
+RECONNECT_S = 3.0
+LOCAL_GUARD_S = 0.4  # ignore desk echoes of a parameter this long after a local set
+BLOB_GUARD_S = 1.5  # ignore blob values this long after a live (DSP or local) update
+SCENE_COUNT = 300
+TALK_LATCH_S = 0.5  # talk key: shorter press latches, longer press is momentary (desk behaviour)
+METER_HZ = 15
+
+# Talkback routing targets (wire ids from the reference library).
+TB_TARGETS: dict[str, int] = {
+    **{f"grp{i}": 0x48 + i - 1 for i in range(1, 5)},
+    **{f"aux{i}": 0x58 + i - 1 for i in range(1, 9)},
+    **{f"mtx{i}": 0x73 + i - 1 for i in range(1, 7)},
+    "lr": 0x68,
+}
+PATCH_IN_SOURCES = {"local": 0x01, "slink": 0x02, "usb": 0x03, "ioport": 0x04}
+PATCH_OUT_DESTS = {"local": 0x1A, "me": 0x1B, "slink": 0x1C, "usb": 0x1D, "ioport": 0x1E}
+
+
+class Engine:
+    def __init__(self, reg: Registry, emit: Callable[[Msg], None]) -> None:
+        self.reg = reg
+        self._emit = emit
+        self.values: dict[str, dict[str, Any]] = {}
+        self.names: dict[str, str] = {}
+        self.scenes: list[str | None] = [None] * SCENE_COUNT
+        self.scene_current: int | None = None
+        self.scene_selected: int | None = None
+        self.talk: bool | None = None
+        # Read from the desk: surface layers (6 x 32 strip ids) and LCD colours ('#rrggbb' | None).
+        self.layers: list[list[str | None]] | None = None
+        self.colors: dict[str, str | None] = {}
+        self.softkeys: list[Msg] | None = None
+        self.patch: Msg | None = None
+        # (source type, socket) per input strip, following the desk's input patch (None: no preamp).
+        self._pre_idx: dict[str, tuple[int, int] | None] = {}
+        self._reread_until = 0.0
+        self.conn: Msg = {"status": "off", "mode": "off", "host": "", "error": "", "fw": "", "meters": False}
+
+        self.client: SQClient | None = None
+        self.dummy: DummyDesk | None = None
+        self._run_task: asyncio.Task[None] | None = None
+        self._meter_task: asyncio.Task[None] | None = None
+
+        self._t_local: dict[tuple[str, str], float] = {}
+        self._t_live: dict[tuple[str, str], float] = {}
+        self._blob_raw: dict[tuple[str, str], int] = {}
+        self._last_blob: bytes | None = None
+        self._pending_go: tuple[int, asyncio.TimerHandle] | None = None
+        self._talk_key: tuple[float, bool] | None = None
+        self._blob_plan: list[tuple[Strip, Param, int, str]] = self._build_blob_plan()
+
+        self.monitor_on = False
+        self.monitor: deque[str] = deque(maxlen=400)
+        self.meter_packets = 0
+        self._reset_state()
+
+    # ── snapshot / reset ────────────────────────────────────────────────────
+
+    def _reset_state(self) -> None:
+        self.values = {s.id: {prm.key: None for prm in self.reg.params_for(s)} for s in self.reg.strips}
+        self.names = {s.id: s.label for s in self.reg.strips}
+        self.scenes = [None] * SCENE_COUNT
+        self.scene_current = self.scene_selected = None
+        self.talk = None
+        self.layers = None
+        self.colors = {}
+        self.softkeys = None
+        self.patch = None
+        self._pre_idx = {}
+        self._t_local.clear()
+        self._t_live.clear()
+        self._blob_raw.clear()
+        self._last_blob = None
+
+    def snapshot(self) -> Msg:
+        return {
+            "t": "snap",
+            "values": self.values,
+            "names": self.names,
+            "scenes": self.scenes,
+            "sceneCurrent": self.scene_current,
+            "sceneSelected": self.scene_selected,
+            "talk": self.talk,
+            "layers": self.layers,
+            "colors": self.colors,
+            "softkeys": self.softkeys,
+            "patch": self.patch,
+            "conn": self.conn,
+        }
+
+    def _set_conn(self, **kw: Any) -> None:
+        self.conn = {**self.conn, **kw}
+        self._emit({"t": "conn", "conn": self.conn})
+
+    # ── connection management ───────────────────────────────────────────────
+
+    async def set_target(self, mode: str, host: str = "") -> None:
+        """mode: 'off' | 'dummy' | 'desk'."""
+        await self._stop()
+        self._reset_state()
+        self._set_conn(status="off", mode=mode, host=host, error="", fw="", meters=False)
+        self._emit(self.snapshot())
+        if mode == "dummy":
+            self.dummy = DummyDesk(self.reg)
+            port = await self.dummy.start()
+            self._run_task = asyncio.create_task(self._run("127.0.0.1", port))
+            self._meter_task = asyncio.create_task(self._dummy_meters())
+        elif mode == "desk" and host:
+            self._run_task = asyncio.create_task(self._run(host, p.SQ_TCP_PORT))
+
+    async def _stop(self) -> None:
+        for task in (self._run_task, self._meter_task):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        self._run_task = self._meter_task = None
+        if self._pending_go:
+            self._pending_go[1].cancel()
+            self._pending_go = None
+        if self.dummy is not None:
+            await self.dummy.stop()
+            self.dummy = None
+        self.client = None
+
+    async def shutdown(self) -> None:
+        await self._stop()
+
+    async def _run(self, host: str, port: int) -> None:
+        while True:
+            client = SQClient(host, port, on_dsp=self._on_dsp, on_frame=self._on_frame, on_meter=self._on_meter)
+            self.client = client
+            self._set_conn(status="connecting", error="")
+            try:
+                await client.run(self._on_ready)
+                err = "connection closed"
+            except asyncio.CancelledError:
+                raise
+            except (OSError, TimeoutError, ConnectionError) as e:
+                err = str(e) or type(e).__name__
+            log.warning("desk %s:%d: %s; retry in %.0fs", host, port, err, RECONNECT_S)
+            self.client = None
+            self._last_blob = None
+            self._set_conn(status="offline", error=err)
+            await asyncio.sleep(RECONNECT_S)
+
+    def _on_ready(self, v: Version) -> None:
+        log.info("connected: model byte 0x%02x, firmware %d.%d", v.model, v.fw_major, v.fw_minor)
+        self._blob_raw.clear()
+        self._set_conn(status="online", error="", fw=f"{v.fw_major}.{v.fw_minor}", meters=self.dummy is not None)
+
+    async def discover(self) -> list[str]:
+        try:
+            return await discover()
+        except OSError as e:
+            log.warning("discovery failed: %s", e)
+            return []
+
+    # ── low-level send ──────────────────────────────────────────────────────
+
+    def _send(self, data: bytes) -> bool:
+        ok = self.client.send(data) if self.client is not None else False
+        if self.monitor_on:
+            self._mon("TX" if ok else "TX(dropped, offline)", data)
+        return ok
+
+    def _mon(self, tag: str, data: bytes, note: str = "") -> None:
+        shown = data if len(data) <= 32 else data[:32]
+        line = f"{time.strftime('%H:%M:%S')} {tag:3} {shown.hex(' ')}{' ...' if len(data) > 32 else ''} {note}".rstrip()
+        self.monitor.append(line)
+        self._emit({"t": "mon", "line": line})
+
+    def send_raw(self, hex_bytes: str) -> bool:
+        """Debug: send arbitrary bytes (protocol monitor page)."""
+        try:
+            data = bytes.fromhex(hex_bytes)
+        except ValueError:
+            return False
+        return bool(data) and self._send(data)
+
+    # ── parameter set (UI -> desk) ──────────────────────────────────────────
+
+    def _store(self, strip: Strip, key: str, value: Any) -> bool:
+        vals = self.values[strip.id]
+        if vals.get(key) == value:
+            return False
+        vals[key] = value
+        self._emit({"t": "p", "s": strip.id, "k": key, "v": value})
+        return True
+
+    def set_param(self, strip_id: str, key: str, value: Any) -> None:
+        strip = self.reg.by_id.get(strip_id)
+        if strip is None:
+            return
+        prm = self.reg.param(strip, key)
+        if prm is None or isinstance(value, str) or value is None:
+            return
+        addr = strip.addr
+        if prm.blob is not None and prm.blob.region == "pre" or prm.key == "pad":
+            # Preamp controls address the socket the channel is patched to, not the channel.
+            src = self._pre_idx.get(strip.id, (prm.mod, strip.addr))
+            if src is None or src[1] > 0xFF:
+                self._emit({"t": "p", "s": strip.id, "k": key, "v": self.values[strip.id].get(key)})
+                return  # no preamp on this source (e.g. USB): put the control back
+            frame = p.Dsp(prm.b0, prm.cat, prm.reg, src[1], src[0], prm.codec.to_wire(value))
+        else:
+            frame = prm.frame(addr, value)
+        # Store what the desk will actually hold (clamped + quantised to wire resolution).
+        applied = prm.codec.from_wire(frame.val)
+        sk = (strip.id, key)
+        now = time.monotonic()
+        self._t_local[sk] = self._t_live[sk] = now
+        self._blob_raw.pop(sk, None)  # force a desk-truth re-read once the guard expires
+        self._reread_until = now + BLOB_GUARD_S + 2.5
+        self._store(strip, key, applied)
+        self._send(frame.encode())
+
+    # ── desk -> state ───────────────────────────────────────────────────────
+
+    def _on_preamp_dsp(self, d: p.Dsp) -> None:
+        """Preamp frames carry a socket; apply them to every channel patched to that socket."""
+        prm = self.reg.by_wire(d.cat, d.reg, 0x01)  # the table lists preamp params under mod 1
+        if prm is None:
+            if self.monitor_on:
+                self._mon("RX", d.encode(), "(unmapped)")
+            return
+        now = time.monotonic()
+        for sid, src in self._pre_idx.items():
+            if src != (d.mod, d.ch):
+                continue
+            sk = (sid, prm.key)
+            if self.monitor_on:
+                self._mon("RX", d.encode(), f"{sid} {prm.key}")
+            if now - self._t_local.get(sk, -1e9) < LOCAL_GUARD_S:
+                continue
+            self._t_live[sk] = now
+            self._blob_raw.pop(sk, None)
+            self._store(self.reg.by_id[sid], prm.key, prm.codec.from_wire(d.val))
+
+    def _on_dsp(self, d: p.Dsp) -> None:
+        if d.cat == 0x02:
+            self._on_scene_dsp(d)
+            return
+        if d.cat == 0x0B and d.reg == 0x10:
+            self._on_talk_key(d.ch != 0)
+            return
+        if d.cat == 0x0C:
+            self._on_preamp_dsp(d)
+            return
+        hit = self.reg.resolve(d)
+        if hit is None:
+            if self.monitor_on:
+                self._mon("RX", d.encode(), "(unmapped)")
+            return
+        strip, prm = hit
+        if self.monitor_on:
+            self._mon("RX", d.encode(), f"{strip.id} {prm.key}")
+        sk = (strip.id, prm.key)
+        now = time.monotonic()
+        if now - self._t_local.get(sk, -1e9) < LOCAL_GUARD_S:
+            return  # late echo of an older step of our own move
+        self._t_live[sk] = now
+        self._blob_raw.pop(sk, None)
+        self._store(strip, prm.key, prm.codec.from_wire(d.val))
+
+    def _on_frame(self, f: p.Frame) -> None:
+        if f.sub == p.Sub.PARAM_DATA:
+            if len(f.payload) == p.PARAM_BLOB_LEN:
+                # Also re-read for a while after a local change: if the desk ignored it, its state
+                # is byte-identical and the value shown here would otherwise stay wrong.
+                if f.payload != self._last_blob or time.monotonic() < self._reread_until:
+                    self._last_blob = f.payload
+                    self._parse_blob(f.payload)
+            elif self._last_blob is None:
+                log.warning("ParamData blob is %d bytes, expected %d: initial state not read", len(f.payload), p.PARAM_BLOB_LEN)
+                self._last_blob = b""
+        elif f.sub == p.Sub.CHANNEL_INFO and len(f.payload) >= 14:
+            self._on_channel_info(f.payload)
+
+    def _on_meter(self, data: bytes) -> None:
+        # UDP meter payload format is not decoded upstream. Count packets so the UI can say so.
+        self.meter_packets += 1
+        if self.monitor_on and self.meter_packets % 50 == 1:
+            self._mon("UDP", data, f"(meter packet #{self.meter_packets}, {len(data)} bytes, format unknown)")
+
+    def _build_blob_plan(self) -> list[tuple[Strip, Param, int, str]]:
+        plan: list[tuple[Strip, Param, int, str]] = []
+        for s in self.reg.strips:
+            for prm in self.reg.params_for(s):
+                if prm.blob is None:
+                    continue
+                # Preamp entries move with the input patch: their offset is worked out per blob.
+                plan.append((s, prm, -1 if prm.blob.region == "pre" else prm.blob_offset(s), prm.blob.fmt))
+        return plan
+
+    def _parse_blob(self, blob: bytes) -> None:
+        now = time.monotonic()
+        raw_cache = self._blob_raw
+        pre_base = pm.REGION_BASE["pre"][0]
+        for s in self.reg.strips:
+            if s.kind in ("ip", "st"):
+                self._pre_idx[s.id] = pm.preamp_socket(blob, s.addr)
+        for strip, prm, off, fmt in self._blob_plan:
+            if off < 0:
+                src = self._pre_idx.get(strip.id)
+                idx = pm.PRE_BASE[src[0]] + src[1] if src else 0
+                if src is None or pre_base + idx * 4 + 4 > pm.OUT_PATCH_MARK:
+                    if raw_cache.get((strip.id, prm.key)) != -1:  # e.g. a USB source: no preamp
+                        raw_cache[(strip.id, prm.key)] = -1
+                        self._store(strip, prm.key, None)
+                    continue
+                off = pre_base + idx * 4 + prm.blob.off
+            if fmt == "u16":
+                raw = blob[off] | (blob[off + 1] << 8)
+            elif fmt == "u8":
+                raw = blob[off]
+            else:  # bitN
+                raw = (blob[off] >> int(fmt[3:])) & 1
+            sk = (strip.id, prm.key)
+            if raw_cache.get(sk) == raw:
+                continue
+            if now - self._t_live.get(sk, -1e9) < BLOB_GUARD_S:
+                continue  # a fresher live value exists; re-evaluate on the next blob
+            raw_cache[sk] = raw
+            self._store(strip, prm.key, prm.codec.from_wire(raw))
+        self._parse_idents(blob)
+        self._parse_layers(blob)
+        self._parse_softkeys(blob)
+        self._parse_patch(blob)
+
+    def _parse_softkeys(self, blob: bytes) -> None:
+        """SoftKey assignments (Setup > Surface > Surface Controls on the desk)."""
+        if blob[pm.SOFT_MARK : pm.SOFT_MARK + 4] != b"\x0a\xa5\xa5\xa5":
+            return
+        keys: list[Msg] = []
+        for i in range(pm.SOFT_KEYS):
+            o = pm.SOFT_BASE + i * 8
+            opt, fn = blob[o] | (blob[o + 1] << 8), blob[o + 2] | (blob[o + 3] << 8)
+            if fn == pm.SOFT_FN_MG and opt < 8:
+                keys.append({"type": "mg", "n": opt + 1})
+            elif fn == pm.SOFT_FN_TAP:
+                keys.append({"type": "tap"})
+            elif fn == pm.SOFT_FN_NONE:
+                keys.append({"type": "none"})
+            else:
+                keys.append({"type": "unknown", "code": fn, "n": opt})
+        if keys != self.softkeys:
+            self.softkeys = keys
+            self._emit({"t": "softkeys", "v": keys})
+
+    def _parse_patch(self, blob: bytes) -> None:
+        """Input sources per channel and the output patch table (read-only view)."""
+        if blob[pm.OUT_PATCH_MARK : pm.OUT_PATCH_MARK + 4] != b"\x07\xa5\xa5\xa5":
+            return
+        ins: dict[str, str] = {}
+        for s in self.reg.strips:
+            if s.kind != "ip":
+                continue
+            o = 884 + s.addr * 336
+            sock, kind = blob[o + pm.CH_SRC_OFF] | (blob[o + pm.CH_SRC_OFF + 1] << 8), blob[o + pm.CH_SRC_TYPE]
+            ins[s.id] = f"{pm.SRC_NAMES[kind]} {sock + 1}" if kind in pm.SRC_NAMES else "Unassigned" if kind == 0 else f"?{kind}:{sock}"
+        raw = [(blob[o] | (blob[o + 1] << 8), blob[o + 2]) for o in range(pm.OUT_PATCH_BASE, pm.OUT_PATCH_BASE + pm.OUT_PATCH_SLOTS * 4, 4)]
+        stereo = {src for src, kind in raw if kind == 0x10}  # channels that also feed an R slot
+        outs: list[Msg] = []
+        for i, (src, kind) in enumerate(raw):
+            if kind in (0x0F, 0x10):
+                strip = self.reg.channel_at(src)
+                side = ("R" if kind == 0x10 else "L") if src in stereo else ""
+                outs.append({"i": i, "s": strip.id if strip else None, "lr": side, "txt": "" if strip else f"ch {src:#04x}"})
+            elif kind == 1:
+                outs.append({"i": i, "s": None, "lr": "", "txt": f"Local In {src + 1}"})
+            elif kind:
+                outs.append({"i": i, "s": None, "lr": "", "txt": f"?{kind:#04x}:{src}"})
+        patch: Msg = {"in": ins, "out": outs}
+        if patch != self.patch:
+            self.patch = patch
+            self._emit({"t": "patch", "v": patch})
+
+    def _parse_idents(self, blob: bytes) -> None:
+        """Names and LCD colours of every strip."""
+        for s in self.reg.strips:
+            if s.kind in ("dca", "mg"):
+                base = pm.REGION_BASE[s.kind][0] + (s.index - 1) * 24
+                name_at, rgb_at, flag_at = base + pm.GRP_NAME_OFF[s.kind], base, base + pm.GRP_COLOR_FLAG
+            else:
+                base = 884 + s.addr * 336
+                name_at, rgb_at, flag_at = base, base + pm.CH_COLOR_OFF, base + pm.CH_COLOR_FLAG
+            # An empty name means "not named on the desk": show the default label.
+            name = blob[name_at : name_at + 8].split(b"\0", 1)[0].decode("ascii", "replace").strip() or s.label
+            if self.names.get(s.id) != name:
+                self.names[s.id] = name
+                self._emit({"t": "name", "s": s.id, "v": name})
+            color = f"#{blob[rgb_at : rgb_at + 3].hex()}" if blob[flag_at] else None
+            if s.id not in self.colors or self.colors[s.id] != color:
+                self.colors[s.id] = color
+                self._emit({"t": "color", "s": s.id, "v": color})
+
+    def _parse_layers(self, blob: bytes) -> None:
+        """Surface strip layout (Setup > Surface > Strip Assign on the desk)."""
+        layers: list[list[str | None]] = []
+        for n in range(pm.LAYER_COUNT):
+            o = pm.LAYER_BASE + n * pm.LAYER_STRIDE
+            if blob[o] != 0xFF:
+                return  # not the layout this parser knows: keep the app's own layers
+            row: list[str | None] = []
+            for i in range(pm.LAYER_SLOTS):
+                kind, ident = blob[o + 1 + i * 3], blob[o + 2 + i * 3]
+                strip = self.reg.channel_at(ident) if kind == 1 else self.reg.by_id.get(f"dca{ident + 1}") if kind == 2 else None
+                row.append(strip.id if strip else f"?{kind}:{ident:02x}" if kind else None)
+            layers.append(row)
+        if layers != self.layers:
+            self.layers = layers
+            self._emit({"t": "layers", "v": layers})
+
+    def _on_channel_info(self, pl: bytes) -> None:
+        # Scene list: header 02 02 xx 00 00 00 00, then 300 records [flag][name:16][pad].
+        if pl[0] == 0x02 and pl[1] == 0x02 and len(pl) >= 7 + 18:
+            count = min(SCENE_COUNT, (len(pl) - 7) // 18)
+            for i in range(count):
+                off = 7 + i * 18
+                stored = pl[off] != 0
+                name = pl[off + 1 : off + 17].split(b"\0", 1)[0].decode("ascii", "replace").rstrip()
+                self.scenes[i] = name if stored else None
+            self._emit({"t": "scenes", "scenes": self.scenes})
+            return
+        # Scene rename record: 00 02 18 <id> 40 00 00 <name:16>
+        if len(pl) >= 23 and pl[0] == 0x00 and pl[1] == 0x02 and pl[2] == 0x18 and pl[4] == 0x40:
+            sid = pl[3]
+            name = pl[7:23].split(b"\0", 1)[0].decode("ascii", "replace").rstrip()
+            if name:
+                self.scenes[sid] = name
+                self._emit({"t": "scene", "n": sid + 1, "name": name})
+            return
+        # Channel name / colour records (18 18 <type> 00 <addr> ...), same layout MixPad sends.
+        if pl[0] == 0x18 and pl[1] == 0x18:
+            strip = self.reg.channel_at(pl[4])
+            if strip is None:
+                return
+            if pl[2] in (0x0C, 0x07):
+                name = pl[7:14].split(b"\0", 1)[0].decode("ascii", "replace")
+                if name:
+                    self.names[strip.id] = name
+                    self._emit({"t": "name", "s": strip.id, "v": name})
+            elif pl[2] == 0x0D and len(pl) >= 12:
+                rgb = f"#{pl[7]:02x}{pl[8]:02x}{pl[9]:02x}" if pl[11] else None
+                self.colors[strip.id] = rgb
+                self._emit({"t": "color", "s": strip.id, "v": rgb})
+
+    # ── scenes ──────────────────────────────────────────────────────────────
+
+    def _on_scene_dsp(self, d: p.Dsp) -> None:
+        if self.monitor_on:
+            self._mon("RX", d.encode(), "scene")
+        num = (d.ch | (d.mod << 8)) + 1
+        if d.reg == 0x1C and d.val == 0xFFFF:  # scene recalled
+            self.scene_current = num
+            # A recall changes parameters without broadcasting them: re-read from the next blobs.
+            self._blob_raw.clear()
+            self._t_live.clear()
+            self._t_local.clear()
+            self._last_blob = None
+            for s in self.reg.strips:
+                for prm in self.reg.params_for(s):
+                    if prm.blob is None:
+                        self._store(s, prm.key, None)  # no read-back path: unknown until touched
+            self._emit({"t": "sceneState", "current": num, "selected": self.scene_selected})
+        elif d.reg == 0x1B and d.val == 0xFFFF:  # cursor moved
+            self.scene_selected = num
+            if self._pending_go and self._pending_go[0] == num - 1:
+                self._send_go()
+            self._emit({"t": "sceneState", "current": self.scene_current, "selected": num})
+        elif d.reg == 0x1A and 1 <= num <= SCENE_COUNT:  # deleted
+            self.scenes[num - 1] = None
+            self._emit({"t": "scene", "n": num, "name": None})
+
+    @staticmethod
+    def _sid(n: int) -> int:
+        return max(1, min(SCENE_COUNT, int(n))) - 1
+
+    def scene_select(self, n: int) -> None:
+        sid = self._sid(n)
+        self._send(p.raw_dsp(0x02, 0x02, 0x1B, sid & 0xFF, sid >> 8, 0xFF, 0xFF))
+
+    def scene_recall(self, n: int) -> None:
+        """Select, wait for the desk's echo (250 ms fallback), then send plain GO.
+
+        0x13 is the desk's GO key: it recalls the scene under the desk cursor (SQ6 fw 1.6).
+        """
+        sid = self._sid(n)
+        if self._pending_go:
+            self._pending_go[1].cancel()
+        handle = asyncio.get_running_loop().call_later(0.25, self._send_go)
+        self._pending_go = (sid, handle)
+        self.scene_select(n)
+
+    def _send_go(self) -> None:
+        if not self._pending_go:
+            return
+        self._pending_go[1].cancel()
+        self._pending_go = None
+        self._send(p.raw_dsp(0x00, 0x02, 0x13, 0x00, 0x00, 0x00, 0x00))
+
+    def scene_store(self, n: int) -> None:
+        sid = self._sid(n)
+        self._send(p.raw_dsp(0x00, 0x02, 0x1B, sid & 0xFF, sid >> 8, 0xFF, 0xFF))
+        frame = p.raw_dsp(0x00, 0x02, 0x0C, sid & 0xFF, 0x20, 0x00, 0x00)
+        asyncio.get_running_loop().call_later(0.2, self._send, frame)
+        if self.scenes[sid] is None:
+            self.scenes[sid] = ""
+            self._emit({"t": "scene", "n": sid + 1, "name": ""})
+        asyncio.get_running_loop().call_later(0.6, self._send, bytes(SCENE_LIST_REQ))
+
+    def scene_delete(self, n: int) -> None:
+        sid = self._sid(n)
+        self._send(p.raw_dsp(0x00, 0x02, 0x17, sid & 0xFF, 0x20, 0x00, 0x00))
+        self.scenes[sid] = None
+        self._emit({"t": "scene", "n": sid + 1, "name": None})
+
+    def scene_rename(self, n: int, name: str) -> None:
+        sid = self._sid(n)
+        clean = name.encode("ascii", "ignore")[:16]
+        payload = bytes((0x00, 0x02, 0x18, sid & 0xFF, 0x40, 0x00, 0x00)) + clean.ljust(17, b"\0")
+        self._send(p.encode_frame(p.Sub.CHANNEL_INFO, payload))
+        self.scenes[sid] = clean.decode()
+        self._emit({"t": "scene", "n": sid + 1, "name": self.scenes[sid]})
+
+    # ── talkback ────────────────────────────────────────────────────────────
+
+    def _set_talk(self, on: bool) -> None:
+        if self.talk != on:
+            self.talk = on
+            self._emit({"t": "talk", "v": on})
+
+    def _on_talk_key(self, down: bool) -> None:
+        """The desk only reports its talk KEY going down/up, so infer the state like the desk does."""
+        now = time.monotonic()
+        if down:
+            self._talk_key = (now, self.talk is True)
+            self._set_talk(True)
+        elif self._talk_key:
+            at, was_on = self._talk_key
+            self._talk_key = None
+            self._set_talk((now - at) < TALK_LATCH_S and not was_on)
+
+    def talk_set(self, on: bool) -> None:
+        self._talk_key = None
+        self._set_talk(on)
+        self._send(p.Dsp(0x08, 0x0B, 0x10, 0x00, 0x00, 1 if on else 0).encode())
+
+    def talk_config(self, key: str, value: Any) -> None:
+        """Send-only talkback settings (the desk does not report them)."""
+        if key == "source":
+            self._send(p.raw_dsp(0x38, 0x0B, 0x0D, 0x00, int(value) & 0xFF, 0x00, 0x2A))
+        elif key == "gain":
+            c = p.clamp(float(value), -20, 40)
+            self._send(p.Dsp(0x43, 0x0C, 0x0C, 0x00, 0x01, round(0x8000 + ((c + 20) / 60) * 0x8000) & 0xFFFF).encode())
+        elif key == "phantom":
+            self._send(p.Dsp(0x43, 0x0C, 0x0D, 0x00, 0x01, 0x0101 if value else 0x0001).encode())
+        elif key == "pad":
+            self._send(p.Dsp(0x43, 0x0C, 0x0E, 0x00, 0x01, 0x0101 if value else 0x0001).encode())
+        elif key == "hpf":
+            self._send(p.raw_dsp(0x43, 0x15, 0x1F, 1 if value else 0, 0x00, 0x00, 0x00))
+        elif key == "momentary":
+            self._send(p.raw_dsp(0x43, 0x0B, 0x11, 1 if value else 0, 0x00, 0x00, 0x00))
+        elif key.startswith("to.") and key[3:] in TB_TARGETS:
+            self._send(p.Dsp(0x43, 0x0B, 0x0F, TB_TARGETS[key[3:]], 0x00, 0x0100 if value else 0).encode())
+
+    # ── names, colours, patching ────────────────────────────────────────────
+
+    def set_name(self, strip_id: str, name: str) -> None:
+        strip = self.reg.by_id.get(strip_id)
+        if strip is None or strip.kind in ("dca", "mg"):
+            return
+        clean = name.encode("ascii", "ignore")[:6]  # the MixPad record holds 6 characters
+        base = bytearray(14)
+        base[0] = base[1] = 0x18
+        base[4] = strip.addr
+        base[7 : 7 + len(clean)] = clean
+        for rec_type in (0x0C, 0x07):
+            base[2] = rec_type
+            self._send(p.encode_frame(p.Sub.CHANNEL_INFO, bytes(base)))
+        self.names[strip.id] = clean.decode() or strip.label
+        self._emit({"t": "name", "s": strip.id, "v": self.names[strip.id]})
+
+    def set_color(self, strip_id: str, rgb: str | None) -> None:
+        """rgb = '#rrggbb' or None for off. Colours cannot be read back from the desk."""
+        strip = self.reg.by_id.get(strip_id)
+        if strip is None or strip.kind in ("dca", "mg"):
+            return
+        rec = bytearray(15)
+        rec[0] = rec[1] = 0x18
+        rec[2] = 0x0D
+        rec[4] = strip.addr
+        if rgb:
+            try:
+                rec[7:10] = bytes.fromhex(rgb.lstrip("#"))[:3]
+            except ValueError:
+                return
+            rec[11] = 0x01
+        self._send(p.encode_frame(p.Sub.CHANNEL_INFO, bytes(rec)))
+        self.colors[strip.id] = rgb or None
+        self._emit({"t": "color", "s": strip.id, "v": rgb or None})
+
+    def patch_input(self, source: str, socket: int, strip_id: str) -> None:
+        strip = self.reg.by_id.get(strip_id)
+        if strip is None or source not in PATCH_IN_SOURCES:
+            return
+        self._send(p.raw_dsp(0x0B, 0x0B, 0x0D, (int(socket) - 1) & 0xFF, PATCH_IN_SOURCES[source], strip.addr, 0x20))
+
+    def patch_output(self, strip_id: str, dest: str, socket: int) -> None:
+        strip = self.reg.by_id.get(strip_id)
+        if strip is None or dest not in PATCH_OUT_DESTS:
+            return
+        code = PATCH_OUT_DESTS[dest]
+        dst = (0x13 + int(socket)) if dest == "me" else int(socket) - 1
+        self._send(p.raw_dsp(0x0B, 0x0B, 0x0D, strip.addr, 0x0F, dst & 0xFF, code))
+
+    # ── dummy-mode meters ───────────────────────────────────────────────────
+
+    async def _dummy_meters(self) -> None:
+        while True:
+            await asyncio.sleep(1 / METER_HZ)
+            if self.dummy is not None and self.conn["status"] == "online":
+                self._emit({"t": "m", **self.dummy.meters()})
+
+
+SCENE_LIST_REQ = p.raw_dsp(0x02, 0x02, 0x20, 0xFF, 0xFF, 0xFF, 0xFF)

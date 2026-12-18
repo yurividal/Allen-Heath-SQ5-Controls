@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <title>SQ5</title>
+    <!-- Install as an app: Chrome / Edge use the manifest, iPad Safari uses the apple-* tags. -->
+    <link rel="manifest" href="manifest.json" />
+    <meta name="theme-color" content="#101418" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="SQ5" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="stage"><div id="desk"></div></div>
+    <script>
+      // Current browsers load the source modules directly. Older ones (old iPads) get the bundle
+      // that tools/build_web.sh produces from the same source.
+      (function () {
+        var modern = false;
+        try {
+          new Function('var a = {}; a?.b ?? 1; a.c ||= 1;');
+          modern = 'noModule' in HTMLScriptElement.prototype && !!window.PointerEvent && !!Element.prototype.replaceChildren;
+        } catch (e) {}
+        var s = document.createElement('script');
+        if (modern) s.type = 'module';
+        s.src = modern ? 'main.js' : 'app.legacy.js';
+        document.body.appendChild(s);
+        if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(function () {});
+      })();
+    </script>
+  </body>
+</html>

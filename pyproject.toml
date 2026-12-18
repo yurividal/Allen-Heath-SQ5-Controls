@@ -1,0 +1,28 @@
+[project]
+name = "sqsurface"
+version = "1.0.0"
+description = "Browser replica of an Allen & Heath SQ-5 control surface over the (unofficial) MixPad protocol"
+requires-python = ">=3.11"
+license = "GPL-3.0-only"
+dependencies = ["aiohttp>=3.9"]
+
+[project.optional-dependencies]
+# System tray launcher (the Windows build uses this).
+tray = ["pystray>=0.19", "pillow>=10"]
+
+[project.scripts]
+sqsurface = "sqsurface.__main__:main"
+sq5-tray = "sqsurface.tray:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["sqsurface"]
+
+[tool.setuptools.package-data]
+sqsurface = ["web/*", "web/icons/*"]
+
+[tool.ruff]
+line-length = 160
