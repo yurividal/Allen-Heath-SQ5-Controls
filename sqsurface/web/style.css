@@ -101,7 +101,7 @@ label { color: var(--teal); font-weight: 600; }
 .fxkeys { display: flex; flex-direction: column; gap: 8px; align-items: center; margin-top: 6px; }
 
 /* ── lower section ── */
-.lower { display: flex; gap: 12px; height: 510px; margin-top: 6px; }
+.lower { display: flex; gap: 12px; height: calc(510px + var(--extra, 0px)); margin-top: 6px; }
 .leftcol { width: 104px; display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
 .leftcol .key { height: 25px; }
 .leftcol .key:first-child { margin-bottom: 20px; height: 30px; }
@@ -120,7 +120,12 @@ label { color: var(--teal); font-weight: 600; }
 .strip-leds { display: flex; align-items: center; gap: 5px; font-size: 8px; color: #aab4bc; height: 12px; }
 .led.sig { width: 11px; height: 11px; }
 .master-label { font: 700 10px/12px inherit; letter-spacing: 0.08em; text-transform: uppercase; }
-.fader { position: relative; flex: 1; width: 100%; min-height: 0; }
+.fader { position: relative; flex: 1; width: 100%; min-height: 0; cursor: ns-resize; touch-action: none; }
+/* drag surface reaches into the gaps between strips */
+.fader::before { content: ""; position: absolute; top: -4px; bottom: -4px; left: -6px; right: -6px; }
+.fbubble { display: none; position: absolute; left: 50%; bottom: calc(100% + 34px); transform: translateX(-50%); padding: 4px 8px; border-radius: 6px; background: #000; border: 2px solid var(--yellow); color: #fff; font-size: 17px; font-weight: 700; white-space: nowrap; pointer-events: none; z-index: 5; }
+.fader.dragging .fbubble { display: block; }
+.fader.dragging .fcap { box-shadow: 0 0 0 2px var(--yellow), 0 4px 6px #000; }
 .fader.disabled { opacity: 0.25; pointer-events: none; }
 .ftrack { --travel: 0.86; position: absolute; left: 34px; right: 6px; top: 0; bottom: 4px; cursor: ns-resize; touch-action: none; }
 .fslot { position: absolute; left: 50%; top: 6%; bottom: 6%; width: 5px; margin-left: -2.5px; background: #000; border-radius: 3px; box-shadow: inset 0 0 0 1px #2c3136; }
@@ -294,3 +299,39 @@ input[type="number"] { width: 64px; }
 .no-flexgap #desk * { margin-right: 1px; }
 .no-flexgap .row > *, .no-flexgap .tiles > *, .no-flexgap .single > *, .no-flexgap .rcols > *, .no-flexgap .bands > *, .no-flexgap .mrow > *, .no-flexgap .bank > * { margin-right: 5px; }
 .no-flexgap .col > *, .no-flexgap .chancol > *, .no-flexgap .rcol > *, .no-flexgap .pnl-b > *, .no-flexgap .tile > * { margin-bottom: 4px; }
+
+/* Touch screens: every key and knob accepts touches a little outside its drawn edge, and fader caps are wider. */
+@media (pointer: coarse) {
+  .key, .knob, .sqb, .stab { position: relative; }
+  .key::after, .knob::after, .sqb::after, .stab::after { content: ""; position: absolute; top: -6px; bottom: -6px; left: -5px; right: -5px; }
+  .ftrack { left: 26px; right: 2px; }
+  .fcap { height: 16%; }
+}
+
+/* ── touch layout: rail + Faders / Top views (touch.js) ── */
+:root { --rail: 54px; }
+@media (min-height: 600px) { :root { --rail: 76px; } }
+.rail { position: fixed; left: 0; top: 0; bottom: 0; width: var(--rail); display: flex; flex-direction: column; padding: 3px; background: #0b0d0f; border-right: 1px solid #23282d; z-index: 20; }
+.rail > * { margin-bottom: 3px; }
+.rail i { flex: none; height: 4px; }
+.rk { flex: 1; min-height: 0; padding: 0 2px; border: 1px solid #000; border-radius: 5px; background: linear-gradient(#e2e6ea, #c4cad0 60%, #8d949b); color: #1a1d20; font-family: inherit; font-size: 12px; font-weight: 700; overflow: hidden; touch-action: manipulation; }
+.rk.on { background: #fff; box-shadow: 0 0 10px #fff; }
+.rk-layer.on { background: #ffd60a; box-shadow: 0 0 10px #ffd60a; }
+.rk-mix { --c: #2f7bff; flex: 1.6; background: var(--c); color: #fff; text-shadow: 0 1px 2px #000; font-size: 11px; white-space: normal; word-break: break-all; }
+.has-rail #stage { position: absolute; left: var(--rail); right: 0; top: 0; width: auto; height: 100%; }
+.mixpick { display: none; position: fixed; left: var(--rail); right: 0; top: 0; bottom: 0; padding: 10px; background: #000c; z-index: 30; flex-wrap: wrap; align-content: center; justify-content: center; overflow: auto; }
+.mixpick.open { display: flex; }
+.mp { --c: #2f7bff; width: 104px; height: 58px; margin: 5px; border: 2px solid #000; border-radius: 8px; background: var(--c); color: #fff; text-shadow: 0 1px 2px #000; font-family: inherit; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: manipulation; }
+.mp small { font-size: 10px; opacity: 0.9; }
+.mp b { font-size: 15px; }
+.mp.on { border-color: #fff; box-shadow: 0 0 12px #fff; }
+.v-faders #desk, .v-top #desk { box-sizing: border-box; border-radius: 0; }
+.v-faders #desk { padding: 8px 6px 4px; }
+.v-faders .upper, .v-faders .leftcol, .v-faders .mixcol { display: none; }
+.v-faders .lower { height: 100%; margin-top: 0; }
+.v-faders .strips { min-width: 0; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.v-faders .strip-block { flex: none; }
+.v-faders .master-block { position: sticky; right: 0; z-index: 6; background: #101418; box-shadow: -8px 0 10px #000a; }
+.v-faders .fader, .v-faders .ftrack { touch-action: pan-x; }
+.v-top .lower { display: none; }
+.v-top #stage { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }

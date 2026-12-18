@@ -1,6 +1,6 @@
 #!/bin/sh
 # Draws the SQ5 icon (dark panel, teal outline, three faders) and writes every size the web app
-# and the Windows build need. Requires ImageMagick 7 and the DejaVu Sans Bold font.
+# the Windows build and the Android app need. Requires ImageMagick 7 and the DejaVu Sans Bold font.
 set -eu
 cd "$(dirname "$0")/.."
 OUT=sqsurface/web/icons
@@ -21,3 +21,9 @@ for n in 512 192; do magick "$MASTER" -resize ${n}x${n} -alpha off -depth 8 "PNG
 magick "$MASTER" -resize 180x180 -alpha off -depth 8 "PNG24:$OUT/apple-touch-icon.png"
 magick "$MASTER" -resize 32x32 -alpha off -depth 8 "PNG24:$OUT/favicon-32.png"
 magick "$MASTER" -define icon:auto-resize=256,64,48,32,24,16 packaging/windows/sq5.ico
+# Android launcher icon, one per screen density.
+for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+  d=android/app/src/main/res/mipmap-${pair%%:*}
+  mkdir -p "$d"
+  magick "$MASTER" -resize ${pair##*:}x${pair##*:} -alpha off -depth 8 "PNG24:$d/ic_launcher.png"
+done

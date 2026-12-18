@@ -832,15 +832,26 @@
   });
 
   // surface.js
-  function dragY(el, { start, move, end }) {
+  function dragY(el, { start, move, end, panX = !1 }) {
     el.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
-      e.preventDefault(), el.setPointerCapture(e.pointerId);
-      let y0 = e.clientY, ctx = start(e);
-      if (ctx === !1) return;
-      let mv = (ev) => move(y0 - ev.clientY, ev, ctx), up = () => {
-        el.removeEventListener("pointermove", mv), el.removeEventListener("pointerup", up), el.removeEventListener("pointercancel", up), end == null || end(ctx);
-      };
+      let wait = panX && e.pointerType === "touch";
+      wait || e.preventDefault(), el.setPointerCapture(e.pointerId);
+      let x0 = e.clientX, y0 = e.clientY, live2 = !1, ctx, begin = (ev) => (ctx = start(ev), ctx === !1 ? !1 : (y0 = ev.clientY, live2 = !0));
+      if (!wait && !begin(e)) return;
+      let stop = () => {
+        el.removeEventListener("pointermove", mv), el.removeEventListener("pointerup", up), el.removeEventListener("pointercancel", up), live2 && (end == null || end(ctx));
+      }, mv = (ev) => {
+        if (ev.pointerId === e.pointerId) {
+          if (!live2) {
+            let dx = Math.abs(ev.clientX - x0), dy = Math.abs(ev.clientY - y0);
+            if (dx > 10 && dx > dy) return stop();
+            if (dy < 6) return;
+            if (!begin(ev)) return stop();
+          }
+          move(y0 - ev.clientY, ev, ctx);
+        }
+      }, up = (ev) => ev.pointerId === e.pointerId && stop();
       el.addEventListener("pointermove", mv), el.addEventListener("pointerup", up), el.addEventListener("pointercancel", up);
     });
   }
@@ -976,21 +987,26 @@
     }), setInterval(() => pafl.classList.toggle("on", Object.values(S.values).some((v) => v.pafl)), 300), el;
   }
   function fader(target) {
-    let cap = h("div.fcap"), scale = h("div.fscale", {}, ...FADER_MARKS.map(([db, pos]) => h("span", { style: { bottom: pos * 100 + "%" } }, db <= -90 ? "\u221E" : String(Math.abs(db))))), track = h("div.ftrack", {}, h("div.fslot"), cap), el = h("div.fader", {}, scale, track);
+    let cap = h("div.fcap"), scale = h("div.fscale", {}, ...FADER_MARKS.map(([db, pos]) => h("span", { style: { bottom: pos * 100 + "%" } }, db <= -90 ? "\u221E" : String(Math.abs(db))))), track = h("div.ftrack", {}, h("div.fslot"), cap), bubble = h("div.fbubble");
+    cap.append(bubble);
+    let el = h("div.fader", {}, scale, track);
     if (!target)
       return el.classList.add("disabled"), cap.style.bottom = "0", el;
     let meta = pmeta(target.s, target.k), dragging = !1, paint = (v) => {
       var _a;
       cap.style.bottom = `calc(${toPos(meta, v) * 100}% * var(--travel))`, cap.classList.toggle("unknown", v === null), el.title = `${(_a = S.names[target.s]) != null ? _a : target.s} ${meta.label}: ${fmt(target.s, target.k, v)}`;
     };
-    return stripScope.bind(target.s, target.k, (v) => dragging || paint(v)), dragY(track, {
-      start: () => (dragging = !0, toPos(meta, valOr(target.s, target.k))),
+    return stripScope.bind(target.s, target.k, (v) => dragging || paint(v)), dragY(el, {
+      panX: !0,
+      start: () => (dragging = !0, el.classList.add("dragging"), bubble.textContent = fmt(target.s, target.k, valOr(target.s, target.k)), toPos(meta, valOr(target.s, target.k))),
       move: (dy, ev, p0) => {
         let travel = track.getBoundingClientRect().height * 0.86, v = fromPos(meta, p0 + dy / (travel * (ev.shiftKey ? 4 : 1)));
-        setParam(target.s, target.k, v), paint(v);
+        setParam(target.s, target.k, v), paint(v), bubble.textContent = fmt(target.s, target.k, v);
       },
-      end: () => dragging = !1
-    }), track.addEventListener("wheel", (e) => {
+      end: () => {
+        dragging = !1, el.classList.remove("dragging");
+      }
+    }), el.addEventListener("wheel", (e) => {
       e.preventDefault(), nudge(target.s, target.k, e.deltaY < 0 ? 1 : -1);
     }, { passive: !1 }), el;
   }
@@ -1136,21 +1152,70 @@
     }
   });
 
+  // touch.js
+  function initLayout(desk2) {
+    var _a;
+    let stage = document.getElementById("stage"), touch = matchMedia("(pointer: coarse)").matches || location.hash === "#touch", view = "full", rail = null, fit = () => {
+      let W = innerWidth - (rail ? rail.offsetWidth : 0), H = innerHeight;
+      document.body.className = "v-" + view + (rail ? " has-rail" : "");
+      let k, w = FULL_W, hgt = FULL_H, extra = 0, left = 0, top = 0;
+      view === "faders" ? (hgt = Math.max(440, H / 1.15), k = H / hgt, w = W / k) : view === "top" ? (hgt = TOP_H, k = Math.min(H / TOP_H, Math.max(W / FULL_W, 0.9)), top = (H - TOP_H * k) / 2) : (k = Math.min(W / FULL_W, H / FULL_H), extra = Math.max(0, Math.min(400, H / k - FULL_H)), hgt = FULL_H + extra, left = Math.max(0, (W - FULL_W * k) / 2), top = Math.max(0, (H - hgt * k) / 2)), desk2.style.setProperty("--extra", extra + "px"), Object.assign(desk2.style, { width: w + "px", height: hgt + "px", transform: `scale(${k})`, left: left + "px", top: top + "px" });
+      let centre = desk2.querySelector(".centre");
+      stage.scrollLeft = view === "top" && centre ? Math.max(0, (centre.offsetLeft + centre.offsetWidth / 2) * k - W / 2) : 0;
+    };
+    if (touch) {
+      let paint = function() {
+        viewKeys.forEach((b, i) => b.classList.toggle("on", VIEWS[i][0] === view)), layerKeys.forEach((b, i) => b.classList.toggle("on", i === ui.layer)), mixKey.textContent = mixName(ui.mix), mixKey.style.setProperty("--c", stripColor(mixStrip(ui.mix))), picker.replaceChildren(
+          ...MIXES.map((m) => {
+            let b = h("button.mp" + (m === ui.mix ? ".on" : ""), { onclick: () => setUi("mix", m) }, h("small", {}, m === "lr" ? "Main" : m.startsWith("fx") ? "FX " + m.slice(2) : "Mix " + m.slice(3)), h("b", {}, mixName(m)));
+            return b.style.setProperty("--c", stripColor(mixStrip(m))), b;
+          })
+        );
+      };
+      view = (_a = store.get("sq5.view")) != null ? _a : Math.min(innerWidth, innerHeight) < 600 ? "faders" : "full";
+      let viewKeys = VIEWS.map(([id, label]) => h("button.rk", { onclick: () => (view = id, store.set("sq5.view", id), paint(), fit()) }, label)), layerKeys = "ABCDEF".split("").map((c, i) => h("button.rk.rk-layer", { onclick: () => setUi("layer", i) }, c)), mixKey = h("button.rk.rk-mix", { onclick: () => picker.classList.add("open") }), picker = h("div.mixpick", { onclick: () => picker.classList.remove("open") });
+      rail = h("div.rail", {}, ...viewKeys, h("i"), ...layerKeys, h("i"), mixKey), document.body.append(rail, picker);
+      for (let t of ["hello", "snap", "name", "cfg", "color", "ui:layer", "ui:mix"]) on(t, paint);
+      paint();
+    }
+    addEventListener("resize", fit), addEventListener("orientationchange", () => setTimeout(fit, 300)), fit(), addEventListener("gesturestart", (e) => e.preventDefault()), document.addEventListener("touchmove", (e) => view === "top" || e.target.closest(".scroll, .scenelist, .page-utility, .monitor, .strips, .mixpick") || e.preventDefault(), { passive: !1 });
+  }
+  var FULL_W, FULL_H, TOP_H, VIEWS, MIXES, store, mixStrip, mixName, init_touch = __esm({
+    "touch.js"() {
+      init_core();
+      FULL_W = 1600, FULL_H = 1040, TOP_H = 528, VIEWS = [["faders", "Faders"], ["top", "Top"], ["full", "Full"]], MIXES = ["lr", ...Array.from({ length: 12 }, (_, i) => "mix" + (i + 1)), "fx1", "fx2", "fx3", "fx4"], store = {
+        get: (k) => {
+          try {
+            return localStorage.getItem(k);
+          } catch (e) {
+            return null;
+          }
+        },
+        // prettier-ignore
+        set: (k, v) => {
+          try {
+            localStorage.setItem(k, v);
+          } catch (e) {
+          }
+        }
+        // prettier-ignore
+      }, mixStrip = (m) => m.startsWith("fx") ? "fxs" + m.slice(2) : m, mixName = (m) => {
+        var _a;
+        return (_a = S.names[mixStrip(m)]) != null ? _a : m === "lr" ? "LR" : m.startsWith("fx") ? "FX " + m.slice(2) : "Mix " + m.slice(3);
+      };
+    }
+  });
+
   // main.js
   var main_exports = {};
-  var desk, fit, PAGES2, linked, init_main = __esm({
+  var desk, PAGES2, linked, init_main = __esm({
     "main.js"() {
       init_core();
       init_surface();
+      init_touch();
       desk = document.getElementById("desk");
       buildSurface(desk);
-      fit = () => {
-        let k = Math.min(innerWidth / 1600, innerHeight / 1040);
-        desk.style.transform = `scale(${k})`, desk.style.left = Math.max(0, (innerWidth - 1600 * k) / 2) + "px", desk.style.top = Math.max(0, (innerHeight - 1040 * k) / 2) + "px";
-      };
-      addEventListener("resize", fit);
-      addEventListener("orientationchange", () => setTimeout(fit, 300));
-      fit();
+      initLayout(desk);
       PAGES2 = ["processing", "routing", "meters", "fx", "scenes", "setup", "utility", "io"], linked = !1;
       on("snap", () => {
         let page = location.hash.slice(1);
@@ -1170,8 +1235,10 @@
     }, Element.prototype.releasePointerCapture = function() {
     };
     let relay = (type) => (e) => {
-      let t = e.changedTouches[0], ev = new MouseEvent(type, { bubbles: !0, cancelable: !0, clientX: t.clientX, clientY: t.clientY, button: 0, shiftKey: e.shiftKey });
-      Object.defineProperty(ev, "pointerId", { value: t.identifier }), e.target.dispatchEvent(ev) || e.preventDefault();
+      for (let t of Array.from(e.changedTouches)) {
+        let ev = new MouseEvent(type, { bubbles: !0, cancelable: !0, clientX: t.clientX, clientY: t.clientY, button: 0, shiftKey: e.shiftKey });
+        Object.defineProperty(ev, "pointerId", { value: t.identifier }), t.target.dispatchEvent(ev) || e.preventDefault();
+      }
     };
     for (let [touch, pointer] of [["touchstart", "pointerdown"], ["touchmove", "pointermove"], ["touchend", "pointerup"], ["touchcancel", "pointercancel"]])
       document.addEventListener(touch, relay(pointer), { passive: !1, capture: !0 });

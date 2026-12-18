@@ -15,10 +15,12 @@ if (!window.PointerEvent) {
   Element.prototype.setPointerCapture = function () {};
   Element.prototype.releasePointerCapture = function () {};
   const relay = (type) => (e) => {
-    const t = e.changedTouches[0];
-    const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: t.clientX, clientY: t.clientY, button: 0, shiftKey: e.shiftKey });
-    Object.defineProperty(ev, 'pointerId', { value: t.identifier });
-    if (!e.target.dispatchEvent(ev)) e.preventDefault();
+    // one pointer event per finger, so several faders can be moved at once
+    for (const t of Array.from(e.changedTouches)) {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: t.clientX, clientY: t.clientY, button: 0, shiftKey: e.shiftKey });
+      Object.defineProperty(ev, 'pointerId', { value: t.identifier });
+      if (!t.target.dispatchEvent(ev)) e.preventDefault();
+    }
   };
   for (const [touch, pointer] of [['touchstart', 'pointerdown'], ['touchmove', 'pointermove'], ['touchend', 'pointerup'], ['touchcancel', 'pointercancel']]) {
     document.addEventListener(touch, relay(pointer), { passive: false, capture: true });

@@ -7,22 +7,44 @@ const NA = 'Not available: this function is not exposed by the reverse-engineere
 
 // ── widgets ──────────────────────────────────────────────────────────────
 
-/** Vertical drag helper with pointer capture. cb(deltaPixelsUp, event). */
-function dragY(el, { start, move, end }) {
+/**
+ * Vertical drag helper with pointer capture. move(deltaPixelsUp, event, ctx).
+ * panX: for a touch, wait to see which way the finger goes, so a sideways swipe can scroll the
+ * strip bank (the element needs touch-action: pan-x) and only an up/down drag moves the control.
+ */
+function dragY(el, { start, move, end, panX = false }) {
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
-    e.preventDefault();
+    const wait = panX && e.pointerType === 'touch';
+    if (!wait) e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    const y0 = e.clientY;
-    const ctx = start(e);
-    if (ctx === false) return;
-    const mv = (ev) => move(y0 - ev.clientY, ev, ctx);
-    const up = () => {
+    const x0 = e.clientX;
+    let y0 = e.clientY, live = false, ctx; // prettier-ignore
+    const begin = (ev) => {
+      ctx = start(ev);
+      if (ctx === false) return false;
+      y0 = ev.clientY;
+      return (live = true);
+    };
+    if (!wait && !begin(e)) return;
+    const stop = () => {
       el.removeEventListener('pointermove', mv);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
-      end?.(ctx);
+      if (live) end?.(ctx);
     };
+    // only the finger that started this drag moves or ends it (two fingers can work two faders)
+    const mv = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      if (!live) {
+        const dx = Math.abs(ev.clientX - x0), dy = Math.abs(ev.clientY - y0); // prettier-ignore
+        if (dx > 10 && dx > dy) return stop(); // a sideways swipe: leave it to the scroll
+        if (dy < 6) return;
+        if (!begin(ev)) return stop();
+      }
+      move(y0 - ev.clientY, ev, ctx);
+    };
+    const up = (ev) => ev.pointerId === e.pointerId && stop();
     el.addEventListener('pointermove', mv);
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);
@@ -231,6 +253,8 @@ function fader(target) {
   const cap = h('div.fcap');
   const scale = h('div.fscale', {}, ...FADER_MARKS.map(([db, pos]) => h('span', { style: { bottom: pos * 100 + '%' } }, db <= -90 ? '∞' : String(Math.abs(db)))));
   const track = h('div.ftrack', {}, h('div.fslot'), cap);
+  const bubble = h('div.fbubble'); // value readout shown above the cap while dragging: a finger hides the cap
+  cap.append(bubble);
   const el = h('div.fader', {}, scale, track);
   if (!target) {
     el.classList.add('disabled');
@@ -245,9 +269,14 @@ function fader(target) {
     el.title = `${S.names[target.s] ?? target.s} ${meta.label}: ${fmt(target.s, target.k, v)}`;
   };
   stripScope.bind(target.s, target.k, (v) => dragging || paint(v));
-  dragY(track, {
+  // The whole strip width is the drag surface (not just the narrow track), so a finger can grab it.
+  // The drag is relative: touching anywhere on the strip never makes the level jump.
+  dragY(el, {
+    panX: true,
     start: () => {
       dragging = true;
+      el.classList.add('dragging');
+      bubble.textContent = fmt(target.s, target.k, valOr(target.s, target.k));
       return toPos(meta, valOr(target.s, target.k));
     },
     move: (dy, ev, p0) => {
@@ -255,10 +284,14 @@ function fader(target) {
       const v = fromPos(meta, p0 + dy / (travel * (ev.shiftKey ? 4 : 1)));
       setParam(target.s, target.k, v);
       paint(v);
+      bubble.textContent = fmt(target.s, target.k, v);
     },
-    end: () => (dragging = false),
+    end: () => {
+      dragging = false;
+      el.classList.remove('dragging');
+    },
   });
-  track.addEventListener('wheel', (e) => {
+  el.addEventListener('wheel', (e) => {
     e.preventDefault();
     nudge(target.s, target.k, e.deltaY < 0 ? 1 : -1);
   }, { passive: false }); // prettier-ignore
