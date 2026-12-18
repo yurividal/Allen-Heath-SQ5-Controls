@@ -2,6 +2,7 @@
 // The browser never sees wire bytes: it exchanges (strip, key, engineering value) with the server.
 
 export const S = {
+  version: '',
   meta: null, // { strips, kinds, compRatios, hpfSlopes, peqShapes, levelOff }
   strips: {}, // id -> strip meta
   values: {}, // strip -> key -> value | null (unknown)
@@ -93,6 +94,7 @@ function apply(m) {
   switch (m.t) {
     case 'hello':
       S.meta = m.meta;
+      S.version = m.version || '';
       S.strips = Object.fromEntries(m.meta.strips.map((s) => [s.id, s]));
       S.cfg = m.ui || {};
       fire('hello');

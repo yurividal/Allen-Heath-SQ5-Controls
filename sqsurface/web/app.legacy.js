@@ -41,7 +41,7 @@
     var _a, _b, _c, _d, _e, _f, _g;
     switch (m.t) {
       case "hello":
-        S.meta = m.meta, S.strips = Object.fromEntries(m.meta.strips.map((s) => [s.id, s])), S.cfg = m.ui || {}, fire("hello");
+        S.meta = m.meta, S.version = m.version || "", S.strips = Object.fromEntries(m.meta.strips.map((s) => [s.id, s])), S.cfg = m.ui || {}, fire("hello");
         break;
       case "snap":
         Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: (_a = m.layers) != null ? _a : null, colors: (_b = m.colors) != null ? _b : {}, softkeys: (_c = m.softkeys) != null ? _c : null, patch: (_d = m.patch) != null ? _d : null }), fire("snap");
@@ -250,6 +250,7 @@
   var S, ui, topics, binds, Scope, val, pmeta, has, valOr, ws, SEND_GAP_MS, pending, toggle, FADER_MARKS, LEVEL_FLOOR, LOG_TYPES, NO_COLOR, PALETTE, KIND_DEFAULT_COLOR, layers, init_core = __esm({
     "core.js"() {
       S = {
+        version: "",
         meta: null,
         // { strips, kinds, compRatios, hpfSlopes, peqShapes, levelOff }
         strips: {},
@@ -682,6 +683,7 @@
         h("div.row", {}, btn("Dummy desk (practice)", () => send({ t: "target", mode: "dummy" }), "go")),
         h("div.row", {}, host, btn("Connect to desk", () => host.value.trim() && send({ t: "target", mode: "desk", host: host.value.trim() }), "go"), btn("Find", () => (found.textContent = "searching...", send({ t: "discover" }))), found),
         h("div.row", {}, btn("Disconnect", () => send({ t: "target", mode: "off" }))),
+        note(`SQ5 app version ${S.version || "unknown"}`),
         note('Desk link: TCP 51326 (MixPad protocol), discovery by UDP broadcast "SQ Find" on 51320. The desk does not ask for a password on this port. Every change made here is applied to the live desk immediately.')
       ];
     } else if (tab.setup === "strips") {

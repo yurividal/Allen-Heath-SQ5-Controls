@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .engine import Engine, Msg
 from .params import Registry
 
@@ -157,7 +158,7 @@ class Hub:
             raise web.HTTPForbidden(text="cross-origin WebSocket refused")
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1 << 20)
         await ws.prepare(request)
-        await ws.send_json({"t": "hello", "meta": self.reg.describe(), "ui": self.persist["ui"]})
+        await ws.send_json({"t": "hello", "version": __version__, "meta": self.reg.describe(), "ui": self.persist["ui"]})
         await ws.send_json(self.engine.snapshot())
         self.clients.add(ws)
         try:

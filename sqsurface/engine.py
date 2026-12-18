@@ -479,17 +479,36 @@ class Engine:
             self.layers = layers
             self._emit({"t": "layers", "v": layers})
 
+    @staticmethod
+    def _parse_scene_list(pl: bytes) -> list[str | None] | None:
+        """Decode a scene list frame, or None when the frame is not one."""
+        if len(pl) != 7 + SCENE_COUNT * 18 or pl[2] != 0x21:
+            return None
+        scenes: list[str | None] = []
+        for i in range(SCENE_COUNT):
+            off = 7 + i * 18
+            if pl[off] == 0:
+                scenes.append(None)
+                continue
+            # The desk leaves stale bytes after the terminator, so only the part before it counts.
+            raw = bytes(pl[off + 1 : off + 17]).split(b"\0", 1)[0]
+            if not all(0x20 <= c < 0x7F for c in raw):
+                return None
+            scenes.append(raw.decode("ascii").rstrip())
+        return scenes
+
     def _on_channel_info(self, pl: bytes) -> None:
-        # Scene list: header 02 02 xx 00 00 00 00, then 300 records [flag][name:16][pad].
-        # This frame type also carries short periodic status frames (55 to 159 bytes of binary data)
-        # whose first bytes vary; one starting 02 02 must not be read as a scene list, so require
-        # the full list length.
-        if pl[0] == 0x02 and pl[1] == 0x02 and len(pl) >= 7 + SCENE_COUNT * 18:
-            for i in range(SCENE_COUNT):
-                off = 7 + i * 18
-                stored = pl[off] != 0
-                name = pl[off + 1 : off + 17].split(b"\0", 1)[0].decode("ascii", "replace").rstrip()
-                self.scenes[i] = name if stored else None
+        # Scene list: header 02 02 21 00 00 00 00, then 300 records [flag][name:16][pad].
+        # This frame type also carries other binary frames whose first bytes vary, so a frame is
+        # only taken as the scene list when the type byte, the exact length and every stored name
+        # check out. Anything else that starts 02 02 is logged and left alone.
+        if pl[0] == 0x02 and pl[1] == 0x02:
+            scenes = self._parse_scene_list(pl)
+            if scenes is None:
+                if len(pl) > 200:
+                    log.warning("ignored 02 02 frame, not a scene list: len %d, head %s", len(pl), bytes(pl[:48]).hex(" "))
+                return
+            self.scenes = scenes
             self._emit({"t": "scenes", "scenes": self.scenes})
             return
         # Scene rename record: 00 02 18 <id> 40 00 00 <name:16>

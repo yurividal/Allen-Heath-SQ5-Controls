@@ -410,6 +410,7 @@ function pageSetup() {
       h('div.row', {}, btn('Dummy desk (practice)', () => send({ t: 'target', mode: 'dummy' }), 'go')),
       h('div.row', {}, host, btn('Connect to desk', () => host.value.trim() && send({ t: 'target', mode: 'desk', host: host.value.trim() }), 'go'), btn('Find', () => (found.textContent = 'searching...', send({ t: 'discover' }))), found),
       h('div.row', {}, btn('Disconnect', () => send({ t: 'target', mode: 'off' }))),
+      note(`SQ5 app version ${S.version || 'unknown'}`),
       note('Desk link: TCP 51326 (MixPad protocol), discovery by UDP broadcast "SQ Find" on 51320. The desk does not ask for a password on this port. Every change made here is applied to the live desk immediately.')]; // prettier-ignore
   } else if (tab.setup === 'strips') {
     const cell = (id) => h('span.acell', { style: id && S.strips[id] ? tint(id) : {}, title: id ?? '' }, !id ? '' : S.strips[id] ? S.names[id] ?? id : '?');
