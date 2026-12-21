@@ -60,12 +60,12 @@ Settings (last target, talkback) are saved to `~/.config/sqsurface/state.json` (
 | Pad | Write; no read-back offset known, shows `--` until changed. |
 | Trim, polarity, HPF (on/freq/slope), gate (all 6), delay | Read + write. |
 | PEQ on, band gain and frequency | Read + write. |
-| PEQ width and type | Write only (`--` until changed). Width scale is unverified (`wire / 8`). |
-| Compressor on, ratio | Read + write. Threshold and make-up: write only (`--` until changed). |
+| PEQ width and type | Read + write. Width is a step 1..25 (1.5 to 1/9 octave); type codes differ for LF and HF. Read off an SQ-5. |
+| Compressor | On, ratio, threshold, make-up, attack, release, soft knee, Peak/RMS, side chain filter, parallel path: read + write (read off an SQ-5; writes use the same registers the desk reports). Side chain source is not mapped. |
 | Insert on, PAFL | Write only (`--` until changed). |
 | Mute groups 1-8 | Read + write. |
 | DCA 1-8 fader, mute, name | Read (fader confirmed against a real SQ-5; mute byte inferred). Write addressing unconfirmed (`--dca-base`). |
-| Scenes: list, select, recall, store, delete, rename | Yes. Recall = select, then GO. |
+| Scenes: list, select, recall, store, delete, rename | Yes. Recall = select, then GO. Console-side store, rename and delete are followed for all 300 scenes; store, delete and rename from the app are limited to scenes 1-256 until confirmed above that. |
 | Talkback on + setup | Send-only setup; on/off state is inferred from the desk's talk-key events. |
 | Channel / mix / DCA name and LCD colour | Read + write (names 6 chars on write). |
 | **Surface layers A-F (strip assign)** | **Read live from the desk.** Not writable: change it on the console. |
@@ -110,3 +110,41 @@ android/                Android app: WebView + the same Python package run with 
 To add a parameter: one line in `params.py` (`_params()`), then reference its key in the UI.
 To find an unknown function: Utility > protocol monitor, operate the control on the desk, read the
 `(unmapped)` frame.
+
+## Captured from the desk
+
+Read-only captures on an SQ-5 (fw 1.6.0) while the console was operated. Offsets are relative to the
+336-byte channel block (`884 + addr*336`) unless stated. Frames are `f7 b0 cat reg ch mod lo hi`.
+
+PEQ, compressor, scene notices and group membership below are in the code. Side chain source,
+cue list, global filter, safes and talkback assign read-back are not yet.
+
+**PEQ** (cat 0x11, bands are 6 bytes from +124: gain u16, freq u16, width u8, shape u8)
+- Width: +128 / +134 / +140 / +146, reg = band base + 2. Steps 1..25:
+  1.5, 1.4, 1.3, 1.2, 1.1, 1.0, 0.95, 0.9, 0.85, 0.8, 3/4, 0.7, 2/3, 0.6, 0.55, 0.5, 0.45, 0.4, 1/3,
+  0.3, 1/4, 0.2, 1/6, 0.13, 1/9 octave.
+- Shape: LF +129 (reg 0x0f): 0 bell, 6 shelf, 11 HPF. HF +147 (reg 0x19): 0 bell, 7 shelf, 10 LPF.
+
+**Compressor** (cat 0x13)
+- Attack: reg 0x11, +244 u16. 30 us = 8801, 300 ms = 32633, logarithmic
+  (`ms = 0.03 * 10000 ** ((w - 8801) / 23832)`; 20450 = 2.71 ms checked).
+- Release: reg 0x12, +246 u16. 50 ms = 27996, 2 s = 37541, logarithmic (32913 = 334 ms checked).
+- Soft knee: reg 0x13, +272. Peak/RMS: reg 0x0d, +301 (0 peak, 1 RMS).
+- Side chain: source reg 0x2a (value = source channel addr, own addr = self keyed; +36..38 holds
+  `addr 00 0d`, zero when self keyed). Filter freq reg 0x2b, +292 u16 (EQ frequency scale, 20 Hz to
+  5 kHz). Filter type reg 0x2c, +294: 11 HPF, 8 BPF, 10 LPF. Filter in reg 0x2d, +295.
+- Parallel path: on reg 0x2e, +300. Dry reg 0x2f, +298 u16. Wet reg 0x30, +296 u16 (fader scale).
+
+**Scenes**
+- Console store / rename: sub 0x08 frame `02 02 19 <id lo> <flags | id hi> 00 00` + 97376 bytes of
+  scene content (flags 0x20 store, 0x60 rename; id repeated as u16 at body +4, name at body +20).
+- Delete notice: `f7 02 02 1a <id lo> <0x20 | id hi> 00 00`.
+- Cue list: state blob 90704, 4 bytes per slot (`<scene id u16> 1b 00`, `ff ff ff ff` empty); notice
+  sub 0x08 `02 02 29 <id> ...`.
+- Global filter "Patch": `f7 59 03 0d 00 00 00 <on>`; blob 84604..85112 (8-byte records, bits 0x04 and
+  0x10 of bytes 0 and 4) and 85984 (0x3f).
+- Channel safe: `f7 65 03 0c <addr> 00 <on> 00`; bit 2 of the flag byte at +332.
+
+**Other**
+- Talkback assign to a mix: +331 of the mix's block (0/1). Written with cat 0x0b reg 0x0f.
+- DCA membership +316, mute group membership +320 (bit 0 = group 1): in the code since 1.1.4.

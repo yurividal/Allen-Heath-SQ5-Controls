@@ -67,6 +67,20 @@ function tile(s, k, label, cls = '') {
 }
 const tiles = (s, keys) => h('div.tiles', {}, ...keys.map((k) => (Array.isArray(k) ? tile(s, k[0], k[1]) : tile(s, k))));
 /** The round green "In" key of a processing block. */
+/** Button that steps a parameter through a fixed list of wire codes (band shape, filter type). */
+function cycleBtn(s, k, order, cls = '') {
+  if (!pmeta(s, k)) return null;
+  const el = h('button.sqb ' + cls, { type: 'button', onclick: (e) => { e.stopPropagation(); setParam(s, k, order[(order.indexOf(valOr(s, k)) + 1) % order.length]); } }); // prettier-ignore
+  scope.bind(s, k, (v) => (el.textContent = fmt(s, k, v)));
+  return el;
+}
+/** Two-state button whose caption names the current state (RMS / Peak). */
+function flipBtn(s, k, onText, offText) {
+  if (!pmeta(s, k)) return null;
+  const el = h('button.sqb.on', { type: 'button', onclick: () => toggle(s, k) });
+  scope.bind(s, k, (v) => (el.textContent = v === null ? '--' : v ? onText : offText));
+  return el;
+}
 const inKey = (s, k) => (has(s, k) ? h('div.inkey', {}, h('span', {}, 'In'), tile(s, k, '', 'round')) : null);
 
 // ── graphs ───────────────────────────────────────────────────────────────
@@ -148,14 +162,14 @@ function freqGraph(s, w, ht, { top, bottom, dbs, bands }) {
       g.globalAlpha = on ? 0.6 : 0.25;
       for (const b of ['lf', 'lm', 'hm', 'hf']) {
         const shape = valOr(s, `peq.${b}.shape`), f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.gain`); // prettier-ignore
-        const bw = Math.max(0.11, Math.min(2, valOr(s, `peq.${b}.width`)));
-        const st = shape === 11 ? biquad(b === 'lf' ? 'hpf' : 'lpf', f0, 0, 1) : shape === 6 ? biquad(b === 'lf' ? 'loshelf' : 'hishelf', f0, gain, 1) : biquad('bell', f0, gain, bw);
+        const bw = S.meta.peqWidths[valOr(s, `peq.${b}.width`)]?.[1] ?? 1; // wire step -> octaves
+        const st = shape === 11 ? biquad('hpf', f0, 0, 1) : shape === 10 ? biquad('lpf', f0, 0, 1) : shape === 6 ? biquad('loshelf', f0, gain, 1) : shape === 7 ? biquad('hishelf', f0, gain, 1) : biquad('bell', f0, gain, bw);
         stages.push(st);
         fill(curve(st), BAND_COLORS[b], Y(0));
       }
       g.globalAlpha = 1;
       for (const b of ['lf', 'lm', 'hm', 'hf']) {
-        const f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.shape`) === 11 ? 0 : valOr(s, `peq.${b}.gain`); // prettier-ignore
+        const f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.shape`) >= 10 ? 0 : valOr(s, `peq.${b}.gain`); // prettier-ignore
         g.strokeStyle = BAND_COLORS[b];
         g.lineWidth = b === ui.band ? 3 : 1.5;
         g.strokeRect(X(f0) - 5, Y(gain) - 5, 10, 10);
@@ -290,15 +304,25 @@ function pageProcessing() {
       break;
     case 'peq': {
       const band = (b) => h('div.band' + (b === ui.band ? '.active' : ''), { style: { '--bc': BAND_COLORS[b] }, onclick: () => setUi('band', b) }, h('h4', {}, b.toUpperCase()),
-        tile(s, `peq.${b}.width`, ''), tile(s, `peq.${b}.freq`, ''), tile(s, `peq.${b}.gain`, ''), tile(s, `peq.${b}.shape`, '')); // prettier-ignore
+        tile(s, `peq.${b}.width`, ''), tile(s, `peq.${b}.freq`, ''), tile(s, `peq.${b}.gain`, ''), cycleBtn(s, `peq.${b}.shape`, S.meta.peqShapeOrder[b] ?? [0])); // prettier-ignore
       main = h('div.proc', {}, freqGraph(s, 630, 176, { top: 15, bottom: -15, dbs: [12, 6, 0, -6, -12], bands: true }),
         h('div.row.ctl', {}, h('div.bands', {}, ...['lf', 'lm', 'hm', 'hf'].map(band)), inKey(s, 'peq.on')));
       scope.on('ui:band', () => tab.processing === 'peq' && ui.page === 'processing' && render());
       break;
     }
     case 'comp':
-      main = h('div.proc.dyn', {}, dynGraph(s, 'comp'),
-        h('div.col', {}, tile(s, 'comp.ratio', 'Ratio'), tile(s, 'comp.thr', 'Threshold'), tile(s, 'comp.gain', 'Gain'), inKey(s, 'comp.on')));
+      // Same grouping as the desk's Compressor screen: side chain and parallel path on the left,
+      // curve in the middle, detector / timing / ratio / threshold / gain on the right.
+      main = h('div.proc.dyn', {},
+        h('div.col.sc', {},
+          panel('Side Chain', '', cycleBtn(s, 'comp.sc.type', S.meta.scFilterOrder), tile(s, 'comp.sc.freq', ''), tile(s, 'comp.sc.on', 'Filter In')),
+          panel('Parallel Path', '', tile(s, 'comp.par.on', 'On'), h('div.row', {}, tile(s, 'comp.par.dry', 'Dry'), tile(s, 'comp.par.wet', 'Wet')))),
+        dynGraph(s, 'comp'),
+        h('div.col', {},
+          h('div.row', {}, flipBtn(s, 'comp.rms', 'RMS', 'Peak'), tile(s, 'comp.knee', 'Soft Knee')),
+          h('div.row', {}, tile(s, 'comp.attack', 'Attack'), tile(s, 'comp.release', 'Release')),
+          h('div.row', {}, tile(s, 'comp.ratio', 'Ratio'), tile(s, 'comp.thr', 'Threshold')),
+          h('div.row', {}, tile(s, 'comp.gain', 'Gain'), inKey(s, 'comp.on')))); // prettier-ignore
       break;
   }
   return [h('div.single', {}, col, main)];

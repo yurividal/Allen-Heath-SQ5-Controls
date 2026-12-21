@@ -242,6 +242,9 @@ input[type="number"] { width: 64px; }
 .proc { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .proc.pre, .proc.dyn { flex-direction: row; }
 .proc.dyn .col { flex: 1; align-items: center; justify-content: space-evenly; border: 1px solid var(--sq-line); border-radius: 3px; background: #ffffff12; }
+.proc.dyn .col.sc { flex: 0 0 168px; border: 0; background: none; justify-content: flex-start; align-items: stretch; }
+.proc.dyn .col.sc .tile { width: 66px; }
+.proc.dyn .col .row { justify-content: center; }
 .row.ctl { flex: 1; flex-wrap: nowrap; align-items: stretch; justify-content: space-between; }
 .row.ctl > .inkey { justify-content: center; padding: 0 14px; }
 .graph { display: block; max-width: 100%; border: 2px solid #e8f8fd; border-radius: 3px; background: #16263a; }

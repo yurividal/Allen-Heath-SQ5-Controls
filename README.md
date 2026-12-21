@@ -121,7 +121,36 @@ base64 -w0 sq5.jks
 - There is **no password**. Anyone on your network who can reach the PC can move your faders. Use a trusted network only.
 - Level meters work for input channels, the 12 mixes and LR. Stereo inputs and FX returns have no meters yet.
 - Meters arrive from the desk as UDP. If they stay dark on a PC, its firewall is blocking them: allow incoming UDP from the mixer's address.
-- Not everything is covered. See [docs/TECHNICAL.md](docs/TECHNICAL.md) for the full list, the network ports and protocol notes.
+- Not everything is covered: see [What is still missing](#what-is-still-missing). Network ports and protocol notes are in [docs/TECHNICAL.md](docs/TECHNICAL.md).
+
+## What is still missing
+
+The app only shows and changes what has been confirmed against a real desk. These are the gaps:
+
+| Area | Missing | Status |
+| :--- | :--- | :--- |
+| Scenes | Store, rename and delete **from the app** above scene 256 (works on scenes 1-256) | Built, switched off until confirmed on a desk |
+| Scenes | Cue List | Located on the desk, no page yet |
+| Scenes | Global Filters | Only the "Patch" filter located |
+| Scenes | Safes | Located on the desk, no page yet |
+| Processing | Compressor side chain source (keying from another channel) | Located on the desk, not in the app |
+| Processing | Pad and Insert: can be switched, but their state is not read from the desk | Needs capture |
+| Processing | Insert assignment, Ext In on mixes | Needs capture |
+| Processing | Graphic EQ on mixes | Needs capture |
+| Routing | Pre/Post switch on sends cannot be changed | Needs capture |
+| Routing | Assign to main LR: the switch is there but unconfirmed on a desk | Needs confirmation |
+| Routing | DCA and Mute Group membership: read from the desk, but not shown as a page and not changeable | Needs capture |
+| Routing | Direct Out | Needs capture |
+| FX | Effect type, presets and effect parameters; FX engines 5-8 | Needs capture |
+| Meters | Stereo inputs, FX sends and returns, groups, USB, RTA | Needs capture |
+| Setup | Talkback assignments are sent but not shown | Located on the desk, not in the app |
+| Setup | PAFL settings, signal generator, footswitch, surface preferences, ganging | Needs capture |
+| Setup | Mono/stereo and bus configuration, mixer role, network, user permissions | Not planned: do these on the desk |
+| Utility | Shows, libraries, USB transfer, firmware update, fader calibration | Not planned: do these on the desk |
+| Other | SQ-Drive recording and playback, automatic mic mixing (AMM), MIDI | Not started |
+| Hardware | SQ-6, SQ-7 and other firmware versions | Untested |
+
+"Needs capture" means the desk's messages for that feature have not been recorded yet.
 
 ## Credits and disclaimer
 

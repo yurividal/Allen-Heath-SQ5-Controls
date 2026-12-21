@@ -247,6 +247,26 @@ class TimeMs:
 
 
 @dataclass(frozen=True)
+class LogTime:
+    """Compressor attack / release: logarithmic between two points read off a real SQ-5
+    (attack 30 us = 8801, 300 ms = 32633; release 50 ms = 27996, 2 s = 37541; mid points checked)."""
+
+    lo: float
+    hi: float
+    w_lo: int
+    w_hi: int
+    kind: str = "time"
+
+    def to_wire(self, v: float) -> int:
+        frac = math.log(clamp(v, self.lo, self.hi) / self.lo) / math.log(self.hi / self.lo)
+        return round(self.w_lo + frac * (self.w_hi - self.w_lo))
+
+    def from_wire(self, w: int) -> float:
+        frac = clamp((w - self.w_lo) / (self.w_hi - self.w_lo), 0, 1)
+        return round(self.lo * (self.hi / self.lo) ** frac, 3)
+
+
+@dataclass(frozen=True)
 class DelayMs:
     """Channel delay, 96 wire units (samples at 96 kHz) per ms."""
 
@@ -302,5 +322,18 @@ COMP_RATIOS: tuple[float, ...] = (
 # HPF slope wire codes -> dB/octave.
 HPF_SLOPES: dict[int, int] = {1: 12, 2: 18, 3: 24}
 
-# PEQ LF/HF band shape codes named in the reference library.
-PEQ_SHAPES: dict[int, str] = {0: "Bell", 6: "Shelf", 11: "Filter"}
+# PEQ band shape codes, read off a real SQ-5: the LF band uses 0 / 6 / 11, the HF band 0 / 7 / 10.
+PEQ_SHAPES: dict[int, str] = {0: "Bell", 6: "Shelf", 7: "Shelf", 10: "LPF", 11: "HPF"}
+PEQ_SHAPE_ORDER: dict[str, tuple[int, ...]] = {"lf": (0, 6, 11), "hf": (0, 7, 10)}
+
+# PEQ bell width by wire step 1..25: (label on the desk, octaves). Read step by step off a real SQ-5.
+PEQ_WIDTHS: tuple[tuple[str, float], ...] = (
+    ("1.5", 1.5), ("1.4", 1.4), ("1.3", 1.3), ("1.2", 1.2), ("1.1", 1.1), ("1.0", 1.0), ("0.95", 0.95),
+    ("0.9", 0.9), ("0.85", 0.85), ("0.8", 0.8), ("3/4", 0.75), ("0.7", 0.7), ("2/3", 2 / 3), ("0.6", 0.6),
+    ("0.55", 0.55), ("0.5", 0.5), ("0.45", 0.45), ("0.4", 0.4), ("1/3", 1 / 3), ("0.3", 0.3), ("1/4", 0.25),
+    ("0.2", 0.2), ("1/6", 1 / 6), ("0.13", 0.13), ("1/9", 1 / 9),
+)  # fmt: skip
+
+# Compressor side chain filter type codes.
+SC_FILTERS: dict[int, str] = {11: "HPF", 8: "BPF", 10: "LPF"}
+SC_FILTER_ORDER: tuple[int, ...] = (11, 8, 10)

@@ -176,13 +176,25 @@ def _params() -> list[Param]:
         P("comp.thr", 0x38, 0x13, 0x0E, 0x00, p.Db(-46, 18), ALL, Blob("blk", 248, "u16"), 0, "Threshold"),
         P("comp.ratio", 0x38, 0x13, 0x0F, 0x00, p.Enum(0, 40), ALL, Blob("blk", 267, "u8"), 20, "Ratio"),
         P("comp.gain", 0x38, 0x13, 0x10, 0x00, p.Db(0, 18), ALL, Blob("blk", 250, "u16"), 0, "Makeup"),
+        # Timing, knee, detector, side chain and parallel path: registers and offsets captured from an
+        # SQ-5 while the console was operated (input channel).
+        P("comp.attack", 0x38, 0x13, 0x11, 0x00, p.LogTime(0.03, 300, 8801, 32633), ALL, Blob("blk", 244, "u16"), 4.6, "Attack"),
+        P("comp.release", 0x38, 0x13, 0x12, 0x00, p.LogTime(50, 2000, 27996, 37541), ALL, Blob("blk", 246, "u16"), 184, "Release"),
+        P("comp.knee", 0x38, 0x13, 0x13, 0x00, BOOL, ALL, Blob("blk", 272, "u8"), False, "Soft Knee"),
+        P("comp.rms", 0x38, 0x13, 0x0D, 0x00, BOOL, ALL, Blob("blk", 301, "u8"), True, "RMS"),
+        P("comp.sc.freq", 0x38, 0x13, 0x2B, 0x00, p.Freq(20, 5000), ALL, Blob("blk", 292, "u16"), 50, "SC Freq"),
+        P("comp.sc.type", 0x38, 0x13, 0x2C, 0x00, p.Enum(8, 11), ALL, Blob("blk", 294, "u8"), 11, "SC Filter"),
+        P("comp.sc.on", 0x38, 0x13, 0x2D, 0x00, BOOL, ALL, Blob("blk", 295, "u8"), False, "Filter In"),
+        P("comp.par.on", 0x38, 0x13, 0x2E, 0x00, BOOL, ALL, Blob("blk", 300, "u8"), False, "Parallel Path"),
+        P("comp.par.dry", 0x38, 0x13, 0x2F, 0x00, LEVEL, ALL, Blob("blk", 298, "u16"), p.LEVEL_OFF, "Dry"),
+        P("comp.par.wet", 0x38, 0x13, 0x30, 0x00, LEVEL, ALL, Blob("blk", 296, "u16"), 0.0, "Wet"),
         # ── delay ──
         P("delay.on", 0x38, 0x14, 0x0C, 0x00, BOOL, ALL, Blob("blk", 306, "u8"), False, "Delay In"),
         P("delay.time", 0x38, 0x14, 0x0D, 0x00, p.DelayMs(), ALL, Blob("blk", 304, "u16"), 0, "Delay"),
     ]
 
-    # PEQ bands: registers gain/freq/width(/shape) per band, blob bands are 6 bytes from blk+124.
-    # Width and shape blob offsets are not documented upstream, so they are not read on connect.
+    # PEQ bands: registers gain/freq/width(/shape) per band. Blob bands are 6 bytes from blk+124:
+    # gain u16, freq u16, width step u8 (1 = 1.5 oct .. 25 = 1/9 oct), shape u8.
     bands = (
         ("lf", 0x0C, 124, 80, True),
         ("lm", 0x10, 130, 400, False),
@@ -194,10 +206,10 @@ def _params() -> list[Param]:
         out += [
             P(f"peq.{name}.gain", 0x08, 0x11, reg, 0x00, p.Db(-15, 15), ALL, Blob("blk", off, "u16"), 0, f"{up} Gain"),
             P(f"peq.{name}.freq", 0x08, 0x11, reg + 1, 0x00, p.Freq(20, 20000), ALL, Blob("blk", off + 2, "u16"), f0, f"{up} Freq"),
-            P(f"peq.{name}.width", 0x38, 0x11, reg + 2, 0x00, p.Scaled(0.1, 2.0, 8), ALL, None, 1.0, f"{up} Width"),
+            P(f"peq.{name}.width", 0x38, 0x11, reg + 2, 0x00, p.Enum(1, 25), ALL, Blob("blk", off + 4, "u8"), 16, f"{up} Width"),
         ]  # fmt: skip
         if has_shape:
-            out.append(P(f"peq.{name}.shape", 0x38, 0x11, reg + 3, 0x00, p.Enum(0, 11), ALL, None, 0, f"{up} Shape"))
+            out.append(P(f"peq.{name}.shape", 0x38, 0x11, reg + 3, 0x00, p.Enum(0, 11), ALL, Blob("blk", off + 5, "u8"), 0, f"{up} Shape"))
 
     # Sends to mixes 1-12 (mod 0x10..0x1b) and FX sends 1-4 (mod 0x23..0x26).
     for n in range(1, 13):
@@ -290,5 +302,9 @@ class Registry:
             "compRatios": [None if r == float("inf") else r for r in p.COMP_RATIOS],
             "hpfSlopes": p.HPF_SLOPES,
             "peqShapes": p.PEQ_SHAPES,
+            "peqShapeOrder": p.PEQ_SHAPE_ORDER,
+            "peqWidths": [None, *([label, octv] for label, octv in p.PEQ_WIDTHS)],  # indexed by wire step
+            "scFilters": p.SC_FILTERS,
+            "scFilterOrder": p.SC_FILTER_ORDER,
             "levelOff": p.LEVEL_OFF,
         }

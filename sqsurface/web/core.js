@@ -319,6 +319,8 @@ export function fmt(s, k, v = val(s, k)) {
       if (k === 'comp.ratio') return (S.meta.compRatios[v] ?? 'inf') + ':1';
       if (k === 'hpf.slope') return (S.meta.hpfSlopes[v] ?? '?') + ' dB/oct';
       if (k.endsWith('.shape')) return S.meta.peqShapes[v] ?? `Type ${v}`;
+      if (k.endsWith('.width')) return (S.meta.peqWidths[v]?.[0] ?? '?') + ' oct';
+      if (k === 'comp.sc.type') return S.meta.scFilters[v] ?? `Type ${v}`;
       return String(v);
     default:
       return String(Math.round(v * 100) / 100);

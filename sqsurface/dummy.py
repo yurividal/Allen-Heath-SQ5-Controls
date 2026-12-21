@@ -248,7 +248,7 @@ class DummyDesk:
 
     def _on_info(self, pl: bytes) -> None:
         if len(pl) >= 23 and pl[:3] == b"\x00\x02\x18":  # scene rename
-            sid = pl[3]
+            sid = pl[3] | ((pl[4] & 0x0F) << 8)
             name = pl[7:23].split(b"\0", 1)[0].decode("ascii", "replace")
             self.scenes[sid] = (True, name)
             self.snaps.setdefault(sid, (bytes(self.blob), dict(self.extra)))
@@ -293,15 +293,16 @@ class DummyDesk:
             self._broadcast(p.raw_dsp(0x02, 0x02, 0x1C, self.cursor & 0xFF, self.cursor >> 8, 0xFF, 0xFF))
             self._broadcast(self._extras_dump())
         elif d.reg == 0x0C:  # store
-            sid = d.ch
+            sid = d.ch | ((d.mod & 0x0F) << 8)
             self.snaps[sid] = (bytes(self.blob), dict(self.extra))
             if not self.scenes[sid][0]:
                 self.scenes[sid] = (True, f"Scene {sid + 1}")
             self._broadcast(self._scene_list())
         elif d.reg == 0x17:  # delete
-            self.scenes[d.ch] = (False, "")
-            self.snaps.pop(d.ch, None)
-            self._broadcast(p.raw_dsp(0x02, 0x02, 0x1A, d.ch, 0x20, 0x00, 0x00))
+            sid = d.ch | ((d.mod & 0x0F) << 8)
+            self.scenes[sid] = (False, "")
+            self.snaps.pop(sid, None)
+            self._broadcast(p.raw_dsp(0x02, 0x02, 0x1A, d.ch, d.mod, 0x00, 0x00))
 
     # ── synthetic meters ────────────────────────────────────────────────────
 

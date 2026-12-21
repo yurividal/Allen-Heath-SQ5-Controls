@@ -189,7 +189,7 @@
     setParam(s, k, Math.max(meta.min, Math.min(meta.max, next)));
   }
   function fmt(s, k, v = val(s, k)) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e, _f;
     let meta = pmeta(s, k);
     if (v == null || !meta) return "--";
     switch (meta.type) {
@@ -208,7 +208,7 @@
       case "delay":
         return v.toFixed(1) + " ms";
       case "enum":
-        return k === "comp.ratio" ? ((_a = S.meta.compRatios[v]) != null ? _a : "inf") + ":1" : k === "hpf.slope" ? ((_b = S.meta.hpfSlopes[v]) != null ? _b : "?") + " dB/oct" : k.endsWith(".shape") ? (_c = S.meta.peqShapes[v]) != null ? _c : `Type ${v}` : String(v);
+        return k === "comp.ratio" ? ((_a = S.meta.compRatios[v]) != null ? _a : "inf") + ":1" : k === "hpf.slope" ? ((_b = S.meta.hpfSlopes[v]) != null ? _b : "?") + " dB/oct" : k.endsWith(".shape") ? (_c = S.meta.peqShapes[v]) != null ? _c : `Type ${v}` : k.endsWith(".width") ? ((_e = (_d = S.meta.peqWidths[v]) == null ? void 0 : _d[0]) != null ? _e : "?") + " oct" : k === "comp.sc.type" ? (_f = S.meta.scFilters[v]) != null ? _f : `Type ${v}` : String(v);
       default:
         return String(Math.round(v * 100) / 100);
     }
@@ -370,6 +370,18 @@
       el.addEventListener("pointermove", mv), el.addEventListener("pointerup", up);
     }), el;
   }
+  function cycleBtn(s, k, order, cls = "") {
+    if (!pmeta(s, k)) return null;
+    let el = h("button.sqb " + cls, { type: "button", onclick: (e) => {
+      e.stopPropagation(), setParam(s, k, order[(order.indexOf(valOr(s, k)) + 1) % order.length]);
+    } });
+    return scope.bind(s, k, (v) => el.textContent = fmt(s, k, v)), el;
+  }
+  function flipBtn(s, k, onText, offText) {
+    if (!pmeta(s, k)) return null;
+    let el = h("button.sqb.on", { type: "button", onclick: () => toggle(s, k) });
+    return scope.bind(s, k, (v) => el.textContent = v === null ? "--" : v ? onText : offText), el;
+  }
   function biquad(type, f0, gainDb, bwOct) {
     let A = Math.pow(10, gainDb / 40), w0 = 2 * Math.PI * f0 / FS, cs = Math.cos(w0), sn = Math.sin(w0), b0, b1, b2, a0, a1, a2;
     if (type === "bell") {
@@ -389,7 +401,7 @@
   }
   function freqGraph(s, w, ht, { top, bottom, dbs, bands }) {
     let cv = h("canvas.graph", { width: w, height: ht }), X = (f) => Math.log10(f / 20) / 3 * w, Y = (db) => (top - db) / (top - bottom) * ht, raf = 0, draw = () => {
-      var _a;
+      var _a, _b, _c;
       raf = 0;
       let g = cv.getContext("2d");
       g.fillStyle = "#16263a", g.fillRect(0, 0, w, ht), g.strokeStyle = "rgba(255,255,255,0.55)", g.lineWidth = 1, g.font = "bold 10px sans-serif";
@@ -416,12 +428,12 @@
         let on2 = val(s, "peq.on");
         g.globalAlpha = on2 ? 0.6 : 0.25;
         for (let b of ["lf", "lm", "hm", "hf"]) {
-          let shape = valOr(s, `peq.${b}.shape`), f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.gain`), bw = Math.max(0.11, Math.min(2, valOr(s, `peq.${b}.width`))), st = shape === 11 ? biquad(b === "lf" ? "hpf" : "lpf", f0, 0, 1) : shape === 6 ? biquad(b === "lf" ? "loshelf" : "hishelf", f0, gain, 1) : biquad("bell", f0, gain, bw);
+          let shape = valOr(s, `peq.${b}.shape`), f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.gain`), bw = (_c = (_b = S.meta.peqWidths[valOr(s, `peq.${b}.width`)]) == null ? void 0 : _b[1]) != null ? _c : 1, st = shape === 11 ? biquad("hpf", f0, 0, 1) : shape === 10 ? biquad("lpf", f0, 0, 1) : shape === 6 ? biquad("loshelf", f0, gain, 1) : shape === 7 ? biquad("hishelf", f0, gain, 1) : biquad("bell", f0, gain, bw);
           stages.push(st), fill(curve(st), BAND_COLORS[b], Y(0));
         }
         g.globalAlpha = 1;
         for (let b of ["lf", "lm", "hm", "hf"]) {
-          let f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.shape`) === 11 ? 0 : valOr(s, `peq.${b}.gain`);
+          let f0 = valOr(s, `peq.${b}.freq`), gain = valOr(s, `peq.${b}.shape`) >= 10 ? 0 : valOr(s, `peq.${b}.gain`);
           g.strokeStyle = BAND_COLORS[b], g.lineWidth = b === ui.band ? 3 : 1.5, g.strokeRect(X(f0) - 5, Y(gain) - 5, 10, 10);
         }
       }
@@ -536,15 +548,18 @@
         main = h("div.proc", {}, panel("Insert", "", inKey(s, "insert.on"), note("The insert only passes audio when its send and return are patched on the desk.")));
         break;
       case "peq": {
-        let band = (b) => h(
-          "div.band" + (b === ui.band ? ".active" : ""),
-          { style: { "--bc": BAND_COLORS[b] }, onclick: () => setUi("band", b) },
-          h("h4", {}, b.toUpperCase()),
-          tile(s, `peq.${b}.width`, ""),
-          tile(s, `peq.${b}.freq`, ""),
-          tile(s, `peq.${b}.gain`, ""),
-          tile(s, `peq.${b}.shape`, "")
-        );
+        let band = (b) => {
+          var _a2;
+          return h(
+            "div.band" + (b === ui.band ? ".active" : ""),
+            { style: { "--bc": BAND_COLORS[b] }, onclick: () => setUi("band", b) },
+            h("h4", {}, b.toUpperCase()),
+            tile(s, `peq.${b}.width`, ""),
+            tile(s, `peq.${b}.freq`, ""),
+            tile(s, `peq.${b}.gain`, ""),
+            cycleBtn(s, `peq.${b}.shape`, (_a2 = S.meta.peqShapeOrder[b]) != null ? _a2 : [0])
+          );
+        };
         main = h(
           "div.proc",
           {},
@@ -557,8 +572,21 @@
         main = h(
           "div.proc.dyn",
           {},
+          h(
+            "div.col.sc",
+            {},
+            panel("Side Chain", "", cycleBtn(s, "comp.sc.type", S.meta.scFilterOrder), tile(s, "comp.sc.freq", ""), tile(s, "comp.sc.on", "Filter In")),
+            panel("Parallel Path", "", tile(s, "comp.par.on", "On"), h("div.row", {}, tile(s, "comp.par.dry", "Dry"), tile(s, "comp.par.wet", "Wet")))
+          ),
           dynGraph(s, "comp"),
-          h("div.col", {}, tile(s, "comp.ratio", "Ratio"), tile(s, "comp.thr", "Threshold"), tile(s, "comp.gain", "Gain"), inKey(s, "comp.on"))
+          h(
+            "div.col",
+            {},
+            h("div.row", {}, flipBtn(s, "comp.rms", "RMS", "Peak"), tile(s, "comp.knee", "Soft Knee")),
+            h("div.row", {}, tile(s, "comp.attack", "Attack"), tile(s, "comp.release", "Release")),
+            h("div.row", {}, tile(s, "comp.ratio", "Ratio"), tile(s, "comp.thr", "Threshold")),
+            h("div.row", {}, tile(s, "comp.gain", "Gain"), inKey(s, "comp.on"))
+          )
         );
         break;
     }
