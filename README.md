@@ -125,7 +125,9 @@ base64 -w0 sq5.jks
 
 ## What is still missing
 
-The app only shows and changes what has been confirmed against a real desk. These are the gaps:
+Every screen of the desk is drawn in the app. Controls that do not work yet carry a small red `*`
+(hover or long-press: "Not yet implemented"). The app only changes what has been captured from a real
+desk. These are the gaps:
 
 | Area | Missing | Status |
 | :--- | :--- | :--- |
@@ -137,14 +139,20 @@ The app only shows and changes what has been confirmed against a real desk. Thes
 | Processing | Pad and Insert: can be switched, but their state is not read from the desk | Needs capture |
 | Processing | Insert assignment, Ext In on mixes | Needs capture |
 | Processing | Graphic EQ on mixes | Needs capture |
-| Routing | Pre/Post switch on sends cannot be changed | Needs capture |
+| Routing | Pre/Post on sends, DCA and mute group assign: built from desk captures, changing them from the app is untried on a desk | Needs confirmation |
+| Routing | All Pre / All Post, Pre/Post for groups, mixes and matrix sources, pan of sends to stereo mixes | Needs capture |
 | Routing | Assign to main LR: the switch is there but unconfirmed on a desk | Needs confirmation |
-| Routing | DCA and Mute Group membership: read from the desk, but not shown as a page and not changeable | Needs capture |
 | Routing | Direct Out | Needs capture |
 | FX | Effect type, presets and effect parameters; FX engines 5-8 | Needs capture |
 | Meters | Stereo inputs, FX sends and returns, groups, USB, RTA | Needs capture |
-| Setup | Talkback assignments are sent but not shown | Located on the desk, not in the app |
-| Setup | PAFL settings, signal generator, footswitch, surface preferences, ganging | Needs capture |
+| Setup | Talkback, PAFL, Signal Generator, Surface Prefs, Strip Assign and soft key assignment: built from desk captures, changing them from the app is untried on a desk | Needs confirmation |
+| Setup | Talkback source select; PAFL external input | Needs capture |
+| Setup | PAFL lights: read from the meter stream, confirmed on input channels only (mixes, groups, FX and LR assumed) | Needs confirmation |
+| Setup | Digital I/O, I/O Port, Mixer Config, Network Setup and Users pages: drawn only | Needs capture |
+| Setup | Surface preferences: "PEQ Band Follow Screen" (the desk sends no message for it) | Unknown command |
+| Setup | Ganging: shown from the desk, cannot be changed | Needs a capture of another app doing it |
+| Setup | Footswitch | Needs capture |
+| Setup | Soft keys: assigning Channel Mute / PAFL, Select, DCA PAFL / Spill, AMM, Recall Scene, Tap Tempo, MIDI, MMC, DAW and SQ Drive functions (shown, not assignable) | Needs capture of their options |
 | Setup | Mono/stereo and bus configuration, mixer role, network, user permissions | Not planned: do these on the desk |
 | Utility | Shows, libraries, USB transfer, firmware update, fader calibration | Not planned: do these on the desk |
 | Other | SQ-Drive recording and playback, automatic mic mixing (AMM), MIDI | Not started |

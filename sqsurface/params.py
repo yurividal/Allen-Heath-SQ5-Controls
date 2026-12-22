@@ -19,7 +19,7 @@ from . import protocol as p
 @dataclass(frozen=True, slots=True)
 class Strip:
     id: str
-    kind: str  # ip | st | fxr | grp | mix | lr | fxs | mtx | dca | mg
+    kind: str  # ip | st | fxr | grp | mix | lr | fxs | mtx | dca | mg | sys
     index: int  # 1-based within its kind
     addr: int  # wire address (the `ch` byte)
     label: str
@@ -40,6 +40,8 @@ def _build_strips(dca_base: int) -> list[Strip]:
     # DCA and mute-group ids live in their own address space (dedicated registers).
     s += [Strip(f"dca{i}", "dca", i, dca_base + i - 1, f"DCA{i}") for i in range(1, 9)]
     s += [Strip(f"mg{i}", "mg", i, i - 1, f"MGrp{i}") for i in range(1, 9)]
+    # Desk-wide settings (Setup > Audio) hang off one pseudo strip so they share the parameter path.
+    s += [Strip("sys", "sys", 1, 0, "System")]
     return s
 
 
@@ -49,6 +51,8 @@ IN = frozenset({"ip", "st"})
 CH = frozenset({"ip", "st", "fxr"})  # things that feed mixes
 BUS = frozenset({"mix", "lr", "grp", "fxs", "mtx"})
 ALL = CH | BUS
+OUTS = frozenset({"mix", "lr", "grp", "mtx"})  # talkback / signal generator destinations
+SYS = frozenset({"sys"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +61,8 @@ class Blob:
 
     region: 'blk' = 884 + addr*336, 'sec' = 43520 + addr*300, 'pre' = 80028 + addr*4,
             'mg' = 42652 + n*24, 'dca' = 41880 + n*24   (n = 0-based group number)
-    fmt:    'u16' | 'u8' | 'bitN'
+            'abs' = absolute offset (desk-wide settings)
+    fmt:    'u16' | 'u8' | 'bitN' | 'bitsN:W' (W-bit field starting at bit N)
     """
 
     region: str
@@ -71,6 +76,7 @@ REGION_BASE: dict[str, tuple[int, int]] = {
     "pre": (80028, 4),
     "mg": (42652, 24),
     "dca": (41880, 24),
+    "abs": (0, 0),
 }
 # Record layouts read from an SQ-5 (fw 1.6) blob:
 #   channel block : name[8] ... +16 rgb[3], +20 colour-set flag
@@ -78,6 +84,12 @@ REGION_BASE: dict[str, tuple[int, int]] = {
 #   Mute group rec: +8 on, +9 name[8]
 CH_COLOR_OFF, CH_COLOR_FLAG = 16, 20
 CH_DCA_MASK, CH_MG_MASK = 316, 320  # membership bits: bit 0 = DCA 1 / Mute Group 1
+# Input ganging, captured from an SQ-5: blk+308 = gang of an input channel (0-based, 0xff = none).
+# Linked attributes of gang 2 are the u16 at 90088 (bit 0 Trim, 1 Filter, 2 Gate, 3 PEQ, 5 Compressor,
+# 6 Delay, 7 Fader, 8 Mute, 9 Pan, 10 Routing, 11 Direct Out). The desk's notice carries a 4-byte
+# mask; gangs sit at 4-byte steps from 90084 (gang 1 confirmed against the console's own screen).
+CH_GANG = 308
+GANG_ATTR_BASE, GANG_ATTR_STRIDE, GANG_COUNT = 90084, 4, 8
 GRP_COLOR_FLAG = 4
 GRP_NAME_OFF = {"dca": 11, "mg": 9}
 CH_BLOCKS = 0x7A  # channel blocks exist for addresses 0x00..0x79
@@ -104,11 +116,54 @@ def preamp_socket(blob: bytes, addr: int) -> tuple[int, int] | None:
 # the channel at address `source`, 1 = local input socket (tie line), 0 = unpatched.
 # Slots 0-11 are the 12 local XLR outputs (inferred); the meaning of higher slots is not mapped.
 OUT_PATCH_MARK, OUT_PATCH_BASE, OUT_PATCH_SLOTS = 81288, 81292, 436
-# SoftKeys: section 0a, 16 keys of [option u16, function u16, 0 x4]. Function codes are inferred
-# from the factory layout (Mute Groups on 1-6, Global Tap Tempo on 8): 2 = Mute Group, 0x14 = Tap.
+# SoftKeys: section 0a, 16 keys of [option, 0, function, sub option, 0 x4]. Assigning a key on the
+# console sends f7 52 20 0c <key> <function> <sub option> <option>. All 27 functions were captured
+# from an SQ-5 by assigning each one to a key in turn.
 SOFT_MARK, SOFT_BASE, SOFT_KEYS = 83096, 83100, 16
-SOFT_FN_NONE, SOFT_FN_MG, SOFT_FN_TAP = 0, 2, 0x14
+SOFT_FN_NONE, SOFT_FN_MG, SOFT_FN_DCA_MUTE, SOFT_FN_TALK, SOFT_FN_MIX, SOFT_FN_TAP = 0, 2, 3, 0x12, 0x13, 0x14
+# In the order of the console's list: (code, name, option). Option "" = none, "mg" / "dca" / "mix" =
+# the strip the key acts on (its number, or for a mix its address); None = the option bytes of this
+# function are not decoded, so the app shows it but cannot assign it.
+SOFT_FNS: list[tuple[int, str, str | None]] = [
+    (0x00, "Unassigned", ""),
+    (0x16, "AMM Channel On/Off", None),
+    (0x15, "AMM In/Out", None),
+    (0x01, "Channel Mute", None),
+    (0x0A, "Channel PAFL", None),
+    (0x11, "DAW Control", None),
+    (0x03, "DCA Mute", "dca"),
+    (0x0B, "DCA PAFL", None),
+    (0x19, "DCA Spill On/Off", None),
+    (0x17, "MIDI note On/Off", None),
+    (0x18, "MIDI Program change", None),
+    (0x13, "Mix Select", "mix"),
+    (0x10, "MMC", None),
+    (0x02, "Mute Group", "mg"),
+    (0x0C, "PAFL Clear", ""),
+    (0x05, "Recall Scene", None),
+    (0x08, "Scene Next", ""),
+    (0x09, "Scene Previous", ""),
+    (0x07, "Scene Recall Go", ""),
+    (0x06, "Scene Store Current", ""),
+    (0x1A, "Select", None),
+    (0x0F, "SQ Drive Multitrack", None),
+    (0x0D, "SQ Drive Stereo Play", None),
+    (0x0E, "SQ Drive Stereo Rec.", None),
+    (0x12, "Talk", ""),
+    (0x04, "Tap Tempo", None),
+    (0x14, "Global Tap Tempo", ""),
+]
+SOFT_NAMES = {code: name for code, name, _ in SOFT_FNS}
+SOFT_OPTION = {code: opt for code, _, opt in SOFT_FNS if opt is not None}
 NAME_LEN = 16  # name field at blk+0
+
+
+def blob_field(fmt: str) -> tuple[int, int]:
+    """(shift, mask) of a 'bitN' or 'bitsN:W' field inside its byte."""
+    if fmt.startswith("bits"):
+        shift, width = fmt[4:].split(":")
+        return int(shift), (1 << int(width)) - 1
+    return int(fmt[3:]), 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,9 +178,20 @@ class Param:
     blob: Blob | None = None
     default: float | bool | int = 0  # dummy desk + UI fallback when the desk value is unknown
     label: str = ""
+    # Desk-wide ('sys') parameters only: fixed `ch` byte, or the value carried in the ch/mod bytes
+    # (f7 b0 cat reg lo hi 00 00) instead of the value word.
+    ch: int = 0
+    inline: bool = False
 
     def frame(self, addr: int, value: float | bool) -> p.Dsp:
-        return p.Dsp(self.b0, self.cat, self.reg, addr, self.mod, self.codec.to_wire(value))
+        w = self.codec.to_wire(value)
+        if self.inline:
+            return p.Dsp(self.b0, self.cat, self.reg, w & 0xFF, (w >> 8) & 0xFF, 0)
+        return p.Dsp(self.b0, self.cat, self.reg, self.ch if "sys" in self.kinds else addr, self.mod, w)
+
+    def wire_value(self, d: p.Dsp) -> int:
+        """The raw value an incoming frame carries for this parameter."""
+        return d.ch | (d.mod << 8) if self.inline else d.val
 
     def blob_offset(self, strip: Strip) -> int:
         assert self.blob is not None
@@ -152,7 +218,7 @@ def _params() -> list[Param]:
         # ── preamp (mod 0x01: addressed by socket; 1:1 with the channel on a default patch) ──
         P("gain", 0x08, 0x0C, 0x0C, 0x01, p.Db(0, 60), IN, Blob("pre", 0, "u16"), 0, "Gain"),
         P("phantom", 0x38, 0x0C, 0x0D, 0x01, BOOL, IN, Blob("pre", 2, "u8"), False, "48V"),
-        P("pad", 0x38, 0x0C, 0x0E, 0x01, BOOL, IN, None, False, "Pad"),
+        P("pad", 0x38, 0x0C, 0x0E, 0x01, BOOL, IN, Blob("pre", 3, "u8"), False, "Pad"),
         P("trim", 0x38, 0x0C, 0x0F, 0x00, p.Db(-24, 24), IN, Blob("blk", 324, "u16"), 0, "Trim"),
         P("polarity", 0x38, 0x0C, 0x10, 0x00, BOOL, IN, Blob("blk", 332, "bit0"), False, "Polarity"),
         # ── HPF ──
@@ -217,9 +283,83 @@ def _params() -> list[Param]:
         # Send on/off: register 0x0d with the same destination byte as the send level. Seen from a
         # real SQ-5 (f7 3a 07 0d 00 12 01 00 = Ip1 to Aux3 on); state is bit 1 of the send's flag byte.
         out.append(P(f"sendon.{n}", 0x09, 0x07, 0x0D, 0x10 + n - 1, BOOL, CH, Blob("sec", (n - 1) * 6 + 4, "bit1"), True, f"Mix{n} On"))  # fmt: skip
+        # Pre / post fade: register 0x0f, bit 0 of the same flag byte (1 = pre). Captured from an SQ-5:
+        # f7 3a 07 0f 1b 13 00 00 = Ip28 to Aux4 post.
+        out.append(P(f"sendpre.{n}", 0x09, 0x07, 0x0F, 0x10 + n - 1, BOOL, CH, Blob("sec", (n - 1) * 6 + 4, "bit0"), False, f"Mix{n} Pre"))  # fmt: skip
     for n in range(1, 5):
         out.append(P(f"fxsend.{n}", 0x09, 0x07, 0x0E, 0x23 + n - 1, LEVEL, CH, Blob("sec", 114 + (n - 1) * 6, "u16"), p.LEVEL_OFF, f"FX{n}"))  # fmt: skip
         out.append(P(f"fxsendon.{n}", 0x09, 0x07, 0x0D, 0x23 + n - 1, BOOL, CH, Blob("sec", 114 + (n - 1) * 6 + 4, "bit1"), True, f"FX{n} On"))  # fmt: skip
+        out.append(P(f"fxsendpre.{n}", 0x09, 0x07, 0x0F, 0x23 + n - 1, BOOL, CH, Blob("sec", 114 + (n - 1) * 6 + 4, "bit0"), False, f"FX{n} Pre"))  # fmt: skip
+
+    # DCA and mute group membership of a channel: one switch per group, the group number in the mod
+    # byte. Captured from an SQ-5 on an input channel (f7 3a 07 1d 1b 07 01 00 = Ip28 into DCA 8,
+    # reg 0x1b for mute groups); other strip types use the same block offsets.
+    for n in range(1, 9):
+        out.append(P(f"dca.{n}", 0x09, 0x07, 0x1D, n - 1, BOOL, ALL, Blob("blk", CH_DCA_MASK, f"bit{n - 1}"), False, f"DCA {n}"))
+        out.append(P(f"mgrp.{n}", 0x09, 0x07, 0x1B, n - 1, BOOL, ALL, Blob("blk", CH_MG_MASK, f"bit{n - 1}"), False, f"Mute Group {n}"))
+
+    # Talkback and signal generator destinations: one switch per output mix, captured from an SQ-5
+    # (f7 44 0b 0e 5b 00 01 00 = generator to Aux4 on). The talkback write uses 0x0100 for "on".
+    out += [
+        P("tb.assign", 0x43, 0x0B, 0x0F, 0x00, p.Bool(on=0x0100), OUTS, Blob("blk", 331, "u8"), False, "Talkback"),
+        P("sg.assign", 0x44, 0x0B, 0x0E, 0x00, BOOL, OUTS, Blob("blk", 330, "u8"), False, "SigGen"),
+    ]
+
+    # Setup > Audio: desk-wide settings on the 'sys' pseudo strip. Registers and offsets captured from
+    # an SQ-5 (fw 1.6) while each control was moved on the console. `inline` = value in the ch/mod
+    # bytes. The talkback preamp is entry 58 of the socket preamp table (gain +0, 48V +2, pad +3).
+    def S(key: str, b0: int, cat: int, reg: int, codec: p.Codec, off: int, fmt: str, default: float, label: str, **kw: int) -> Param:
+        return P(key, b0, cat, reg, int(kw.pop("mod", 0)), codec, SYS, Blob("abs", off, fmt), default, label, **kw)  # type: ignore[arg-type]
+
+    tb_pre = {"ch": 0x3A, "mod": 0x01}
+    out += [
+        S("tb.trim", 0x43, 0x15, 0x21, p.Db(-24, 24), 83072, "u16", 0, "Trim", inline=True),
+        S("tb.hpf.freq", 0x43, 0x15, 0x20, p.Freq(20, 2000), 83074, "u16", 130, "HPF Frequency", inline=True),
+        S("tb.hpf.on", 0x43, 0x15, 0x1F, BOOL, 83076, "u8", True, "HPF In", inline=True),
+        S("tb.latch", 0x43, 0x0B, 0x11, BOOL, 83077, "u8", True, "Momentary + Latch", inline=True),
+        S("tb.gain", 0x43, 0x0C, 0x0C, p.Db(0, 60), 80260, "u16", 35, "Gain", **tb_pre),
+        S("tb.phantom", 0x43, 0x0C, 0x0D, BOOL, 80262, "u8", False, "48V", **tb_pre),  # write by analogy
+        S("tb.pad", 0x43, 0x0C, 0x0E, BOOL, 80263, "u8", False, "Pad", **tb_pre),
+        # PAFL switches share one flag byte.
+        S("pafl.additive", 0x42, 0x15, 0x0E, BOOL, 83088, "bit1", False, "Additive", inline=True),
+        S("pafl.selfollow", 0x42, 0x15, 0x0F, BOOL, 83088, "bit2", True, "Sel Follow PAFL", inline=True),
+        S("pafl.lr", 0x42, 0x15, 0x10, BOOL, 83088, "bit3", True, "LR to PAFL", inline=True),
+        S("pafl.followmix", 0x42, 0x15, 0x11, BOOL, 83088, "bit6", True, "PAFL Follow Mix", inline=True),
+        S("pafl.outafl", 0x42, 0x15, 0x12, BOOL, 83088, "bit5", True, "Output AFL", inline=True),
+        S("pafl.inafl", 0x42, 0x15, 0x13, BOOL, 83088, "bit4", False, "Input AFL", inline=True),
+        S("pafl.override", 0x42, 0x15, 0x14, BOOL, 83088, "bit7", True, "Input Override Mix", inline=True),
+        S("pafl.listen", 0x42, 0x15, 0x18, LEVEL, 83080, "u16", 0.0, "Listen Level", inline=True),
+        S("pafl.pfltrim", 0x42, 0x15, 0x19, p.Db(-24, 0), 83082, "u16", 0, "PFL Trim", inline=True),
+        S("pafl.delay", 0x42, 0x14, 0x0E, p.DelayMs(hi=682), 83086, "u16", 0, "Delay", inline=True),
+        # Lives in the PAFL bus's own channel block (address 0x6a, +328).
+        S("pafl.source", 0x42, 0x07, 0x12, p.Enum(0, 4), 884 + 0x6A * 336 + 328, "u8", 3, "Input to PAFL Source", ch=0x6A),
+        # Signal generator.
+        S("sg.freq", 0x44, 0x15, 0x1C, p.Freq(20, 20000), 83066, "u16", 1000, "Frequency"),
+        S("sg.level", 0x44, 0x15, 0x1D, p.Db(-72, 18), 83068, "u16", -72, "Level"),
+        S("sg.mute", 0x44, 0x15, 0x1E, BOOL, 83070, "u8", False, "Mute"),
+        S("sg.type", 0x44, 0x15, 0x1B, p.Enum(0, 3), 83071, "u8", 2, "Signal Type"),
+    ]
+
+    # Setup > Surface > Surface Prefs (b0 0x60, cat 0x24, value inline). Brightness is 0..0xffff.
+    # FX Screen Follow Sel and Delay Units were confirmed one at a time; the other three switches are
+    # labelled by the order they were pressed. "Processing Screens Follow Surface" and "PEQ Band Follow
+    # Screen" are not here: one sends no live frame and they could not be told apart.
+    pct = p.Scaled(0, 100, 655.35, kind="pct")
+    out += [
+        S("surf.bright.screen", 0x60, 0x24, 0x0C, pct, 84584, "u16", 90, "Touchscreen", inline=True),
+        S("surf.bright.leds", 0x60, 0x24, 0x0D, pct, 84586, "u16", 50, "LEDs", inline=True),
+        S("surf.bright.lcds", 0x60, 0x24, 0x0E, pct, 84588, "u16", 60, "Channel Strip LCDs", inline=True),
+        S("surf.bright.bar", 0x60, 0x24, 0x0F, pct, 84590, "u16", 45, "Light Bar Brightness", inline=True),
+        S("surf.bright.balance", 0x60, 0x24, 0x10, pct, 84592, "u16", 55, "Light Bar Balance", inline=True),
+        # Each switch confirmed one at a time on an SQ-5. "PEQ Band Follow Screen" is bit 7 of 84594 and
+        # sends no message when changed on the console, so its command is unknown.
+        S("surf.procfollow", 0x60, 0x24, 0x13, BOOL, 84594, "bit2", True, "Processing Screens Follow Surface", inline=True),
+        S("surf.safeio", 0x60, 0x24, 0x18, BOOL, 84595, "bit0", True, "Safe I/O Patching", inline=True),
+        S("surf.confirm", 0x60, 0x24, 0x14, BOOL, 84594, "bit3", True, "Confirm Scene Operations", inline=True),
+        S("surf.preamp", 0x60, 0x24, 0x16, BOOL, 84594, "bit6", True, "Preamp On Surface", inline=True),
+        S("surf.fxfollow", 0x60, 0x24, 0x19, BOOL, 84595, "bit1", True, "FX Screen Follow Sel", inline=True),
+        S("surf.delayunits", 0x60, 0x24, 0x1A, p.Enum(0, 3), 84595, "bits2:2", 0, "Delay Units", inline=True),
+    ]
 
     # Dedicated address spaces.
     out += [
@@ -242,6 +382,7 @@ class Registry:
     _by_key: dict[tuple[str, str], Param] = field(default_factory=dict)
     _by_wire: dict[tuple[int, int, int], Param] = field(default_factory=dict)
     _by_addr: dict[tuple[str, int], Strip] = field(default_factory=dict)
+    _sys_wire: dict[tuple[int, int], Param] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.strips = _build_strips(self.dca_base)
@@ -250,8 +391,13 @@ class Registry:
         for prm in self.params:
             for kind in prm.kinds:
                 self._by_key[(kind, prm.key)] = prm
-            self._by_wire[(prm.cat, prm.reg, prm.mod)] = prm
+            if "sys" in prm.kinds:
+                self._sys_wire[(prm.cat, prm.reg)] = prm  # kept apart: they reuse channel registers
+            else:
+                self._by_wire[(prm.cat, prm.reg, prm.mod)] = prm
         for s in self.strips:
+            if s.kind == "sys":
+                continue  # not addressable by a channel byte
             space = s.kind if s.kind in ("dca", "mg") else "ch"
             self._by_addr[(space, s.addr)] = s
         # Accept DCA frames in either addressing the references mention (0x00.. and 0x37..).
@@ -271,6 +417,13 @@ class Registry:
 
     def by_wire(self, cat: int, reg: int, mod: int) -> Param | None:
         return self._by_wire.get((cat, reg, mod))
+
+    def resolve_sys(self, d: p.Dsp) -> tuple[Strip, Param] | None:
+        """Map an incoming DSP frame to a desk-wide setting, or None."""
+        prm = self._sys_wire.get((d.cat, d.reg))
+        if prm is None or not (prm.inline or (d.ch == prm.ch and d.mod == prm.mod)):
+            return None
+        return self.by_id["sys"], prm
 
     def resolve(self, d: p.Dsp) -> tuple[Strip, Param] | None:
         """Map an incoming DSP frame to (strip, param), or None if it is not in the table."""
@@ -302,9 +455,14 @@ class Registry:
             "compRatios": [None if r == float("inf") else r for r in p.COMP_RATIOS],
             "hpfSlopes": p.HPF_SLOPES,
             "peqShapes": p.PEQ_SHAPES,
+            "softFns": [list(f) for f in SOFT_FNS],
             "peqShapeOrder": p.PEQ_SHAPE_ORDER,
             "peqWidths": [None, *([label, octv] for label, octv in p.PEQ_WIDTHS)],  # indexed by wire step
             "scFilters": p.SC_FILTERS,
             "scFilterOrder": p.SC_FILTER_ORDER,
+            "sigTypes": p.SIG_TYPES,
+            "paflSources": p.PAFL_SOURCES,
+            "paflSourceOrder": p.PAFL_SOURCE_ORDER,
+            "delayUnits": p.DELAY_UNITS,
             "levelOff": p.LEVEL_OFF,
         }

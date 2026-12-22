@@ -33,16 +33,10 @@ SCENE_COUNT = 300
 WIDE_SCENE_WRITES = False  # store / rename / delete above scene 256: see Engine._scene_write_ok
 TALK_LATCH_S = 0.5  # talk key: shorter press latches, longer press is momentary (desk behaviour)
 METER_HZ = 15
-METER_INPUTS, METER_BUSES = 0x06, 0x07  # UDP meter frame types (see Engine._on_meter)
+METER_INPUTS, METER_BUSES, METER_PAFL = 0x06, 0x07, 0x09  # UDP meter frame types (see Engine._on_meter)
+PAFL_BIT0 = 32  # type 0x09: the PAFL key of a strip is bit (32 + strip address)
 METER_BUS_ORDER = [f"mix{n}" for n in range(1, 13)] + ["lr"] + [f"mtx{n}" for n in range(1, 4)]
 
-# Talkback routing targets (wire ids from the reference library).
-TB_TARGETS: dict[str, int] = {
-    **{f"grp{i}": 0x48 + i - 1 for i in range(1, 5)},
-    **{f"aux{i}": 0x58 + i - 1 for i in range(1, 9)},
-    **{f"mtx{i}": 0x73 + i - 1 for i in range(1, 7)},
-    "lr": 0x68,
-}
 PATCH_IN_SOURCES = {"local": 0x01, "slink": 0x02, "usb": 0x03, "ioport": 0x04}
 PATCH_OUT_DESTS = {"local": 0x1A, "me": 0x1B, "slink": 0x1C, "usb": 0x1D, "ioport": 0x1E}
 
@@ -61,6 +55,7 @@ class Engine:
         self.layers: list[list[str | None]] | None = None
         self.colors: dict[str, str | None] = {}
         self.groups: dict[str, list[int]] = {}  # strip id -> [DCA membership bits, mute group bits]
+        self.gangs: Msg | None = None  # {"members": 8 lists of strip ids, "attrs": 8 bit masks}
         self.softkeys: list[Msg] | None = None
         self.patch: Msg | None = None
         # (source type, socket) per input strip, following the desk's input patch (None: no preamp).
@@ -85,6 +80,7 @@ class Engine:
         self.monitor: deque[str] = deque(maxlen=400)
         self.meter_packets = 0
         self._meter_v: dict[str, float] = {}
+        self._pafl_strips = [s for s in self.reg.strips if self.reg.param(s, "pafl") is not None]
         self._meter_gr: dict[str, list[float]] = {}
         self._meter_sent = 0.0
         self._reset_state()
@@ -100,6 +96,7 @@ class Engine:
         self.layers = None
         self.colors = {}
         self.groups = {}
+        self.gangs = None
         self.softkeys = None
         self.patch = None
         self._pre_idx = {}
@@ -120,6 +117,7 @@ class Engine:
             "layers": self.layers,
             "colors": self.colors,
             "groups": self.groups,
+            "gangs": self.gangs,
             "softkeys": self.softkeys,
             "patch": self.patch,
             "conn": self.conn,
@@ -243,7 +241,7 @@ class Engine:
         else:
             frame = prm.frame(addr, value)
         # Store what the desk will actually hold (clamped + quantised to wire resolution).
-        applied = prm.codec.from_wire(frame.val)
+        applied = prm.codec.from_wire(prm.codec.to_wire(value))
         sk = (strip.id, key)
         now = time.monotonic()
         self._t_local[sk] = self._t_live[sk] = now
@@ -281,10 +279,11 @@ class Engine:
         if d.cat == 0x0B and d.reg == 0x10:
             self._on_talk_key(d.ch != 0)
             return
-        if d.cat == 0x0C:
+        hit = self.reg.resolve_sys(d)  # first: the talkback preamp shares the preamp registers
+        if hit is None and d.cat == 0x0C:
             self._on_preamp_dsp(d)
             return
-        hit = self.reg.resolve(d)
+        hit = hit or self.reg.resolve(d)
         if hit is None:
             if self.monitor_on:
                 self._mon("RX", d.encode(), "(unmapped)")
@@ -292,13 +291,15 @@ class Engine:
         strip, prm = hit
         if self.monitor_on:
             self._mon("RX", d.encode(), f"{strip.id} {prm.key}")
+        if prm.key == "pafl" and self.dummy is None:
+            return  # a real desk sends this on every press with no on/off: the meter stream has the state
         sk = (strip.id, prm.key)
         now = time.monotonic()
         if now - self._t_local.get(sk, -1e9) < LOCAL_GUARD_S:
             return  # late echo of an older step of our own move
         self._t_live[sk] = now
         self._blob_raw.pop(sk, None)
-        self._store(strip, prm.key, prm.codec.from_wire(d.val))
+        self._store(strip, prm.key, prm.codec.from_wire(prm.wire_value(d)))
 
     def _on_frame(self, f: p.Frame) -> None:
         if f.sub == p.Sub.PARAM_DATA:
@@ -323,7 +324,9 @@ class Engine:
                      (both <= 0 dB while reducing); the other level points are not identified.
           type 0x07  9-word records, two (L, R) per bus: Aux 1-12, then LR, then matrix 1-3;
                      [6] is the level after the master fader and mute.
-        Types 0x09, 0x16, 0x17 and 0x18 are not decoded (stereo inputs and FX returns are among them).
+          type 0x09  bit field of the lit PAFL keys: bit (32 + strip address), LSB first. Seen for
+                     input addresses 0x1b and 0x28; other strip types are assumed to follow.
+        Types 0x16, 0x17 and 0x18 are not decoded (stereo inputs and FX returns are among them).
         """
         self.meter_packets += 1
         if self.monitor_on and self.meter_packets % 500 == 1:
@@ -335,6 +338,14 @@ class Engine:
         def db(word: int) -> float:
             return (int.from_bytes(body[word * 2 : word * 2 + 2], "little") - 0x8000) / 256
 
+        if kind == METER_PAFL:
+            # The only place the desk reports PAFL: its live "PAFL pressed" message carries no on/off.
+            now = time.monotonic()
+            for strip in self._pafl_strips:
+                bit = PAFL_BIT0 + strip.addr
+                if bit // 8 < len(body) and now - self._t_local.get((strip.id, "pafl"), -1e9) >= LOCAL_GUARD_S:
+                    self._store(strip, "pafl", bool(body[bit // 8] >> (bit % 8) & 1))
+            return
         if kind == METER_INPUTS and len(body) >= 48 * 11 * 2:
             for ch in range(48):
                 sid, w = f"ip{ch + 1}", ch * 11
@@ -385,8 +396,9 @@ class Engine:
                 raw = blob[off] | (blob[off + 1] << 8)
             elif fmt == "u8":
                 raw = blob[off]
-            else:  # bitN
-                raw = (blob[off] >> int(fmt[3:])) & 1
+            else:  # bitN / bitsN:W
+                shift, mask = pm.blob_field(fmt)
+                raw = (blob[off] >> shift) & mask
             sk = (strip.id, prm.key)
             if raw_cache.get(sk) == raw:
                 continue
@@ -395,6 +407,7 @@ class Engine:
             raw_cache[sk] = raw
             self._store(strip, prm.key, prm.codec.from_wire(raw))
         self._parse_idents(blob)
+        self._parse_gangs(blob)
         self._parse_layers(blob)
         self._parse_softkeys(blob)
         self._parse_patch(blob)
@@ -406,15 +419,24 @@ class Engine:
         keys: list[Msg] = []
         for i in range(pm.SOFT_KEYS):
             o = pm.SOFT_BASE + i * 8
-            opt, fn = blob[o] | (blob[o + 1] << 8), blob[o + 2] | (blob[o + 3] << 8)
+            opt, fn, sub = blob[o], blob[o + 2], blob[o + 3]
+            # "type" is what the app's own soft key does when pressed; "fn" = shown, not operable.
+            key: Msg = {"type": "fn", "code": fn, "arg": opt, "sub": sub, "label": pm.SOFT_NAMES.get(fn, f"Code {fn}")}
             if fn == pm.SOFT_FN_MG and opt < 8:
-                keys.append({"type": "mg", "n": opt + 1})
+                key.update(type="mg", n=opt + 1, s=f"mg{opt + 1}")
+            elif fn == pm.SOFT_FN_DCA_MUTE and opt < 8:
+                key.update(type="mute", s=f"dca{opt + 1}")
+            elif fn == pm.SOFT_FN_MIX:
+                mix = next((s for s in self.reg.strips if s.addr == opt and s.kind == "mix"), None)
+                if mix is not None:
+                    key.update(type="mix", s=mix.id)
+            elif fn == pm.SOFT_FN_TALK:
+                key["type"] = "talk"
             elif fn == pm.SOFT_FN_TAP:
-                keys.append({"type": "tap"})
+                key["type"] = "tap"
             elif fn == pm.SOFT_FN_NONE:
-                keys.append({"type": "none"})
-            else:
-                keys.append({"type": "unknown", "code": fn, "n": opt})
+                key["type"] = "none"
+            keys.append(key)
         if keys != self.softkeys:
             self.softkeys = keys
             self._emit({"t": "softkeys", "v": keys})
@@ -471,6 +493,20 @@ class Engine:
                 if self.groups.get(s.id) != grp:
                     self.groups[s.id] = grp
                     self._emit({"t": "grp", "s": s.id, "v": grp})
+
+    def _parse_gangs(self, blob: bytes) -> None:
+        """Input ganging (Setup > Ganging on the desk): members per gang and the linked attributes."""
+        members: list[list[str]] = [[] for _ in range(pm.GANG_COUNT)]
+        for s in self.reg.strips:
+            if s.kind in ("ip", "st"):
+                g = blob[884 + s.addr * 336 + pm.CH_GANG]
+                if g < pm.GANG_COUNT:
+                    members[g].append(s.id)
+        attrs = [int.from_bytes(blob[o : o + 2], "little") for o in range(pm.GANG_ATTR_BASE, pm.GANG_ATTR_BASE + pm.GANG_COUNT * pm.GANG_ATTR_STRIDE, pm.GANG_ATTR_STRIDE)]
+        gangs = {"members": members, "attrs": attrs}
+        if gangs != self.gangs:
+            self.gangs = gangs
+            self._emit({"t": "gangs", "v": gangs})
 
     def _parse_layers(self, blob: bytes) -> None:
         """Surface strip layout (Setup > Surface > Strip Assign on the desk)."""
@@ -676,24 +712,6 @@ class Engine:
         self._set_talk(on)
         self._send(p.Dsp(0x08, 0x0B, 0x10, 0x00, 0x00, 1 if on else 0).encode())
 
-    def talk_config(self, key: str, value: Any) -> None:
-        """Send-only talkback settings (the desk does not report them)."""
-        if key == "source":
-            self._send(p.raw_dsp(0x38, 0x0B, 0x0D, 0x00, int(value) & 0xFF, 0x00, 0x2A))
-        elif key == "gain":
-            c = p.clamp(float(value), -20, 40)
-            self._send(p.Dsp(0x43, 0x0C, 0x0C, 0x00, 0x01, round(0x8000 + ((c + 20) / 60) * 0x8000) & 0xFFFF).encode())
-        elif key == "phantom":
-            self._send(p.Dsp(0x43, 0x0C, 0x0D, 0x00, 0x01, 0x0101 if value else 0x0001).encode())
-        elif key == "pad":
-            self._send(p.Dsp(0x43, 0x0C, 0x0E, 0x00, 0x01, 0x0101 if value else 0x0001).encode())
-        elif key == "hpf":
-            self._send(p.raw_dsp(0x43, 0x15, 0x1F, 1 if value else 0, 0x00, 0x00, 0x00))
-        elif key == "momentary":
-            self._send(p.raw_dsp(0x43, 0x0B, 0x11, 1 if value else 0, 0x00, 0x00, 0x00))
-        elif key.startswith("to.") and key[3:] in TB_TARGETS:
-            self._send(p.Dsp(0x43, 0x0B, 0x0F, TB_TARGETS[key[3:]], 0x00, 0x0100 if value else 0).encode())
-
     # ── names, colours, patching ────────────────────────────────────────────
 
     def set_name(self, strip_id: str, name: str) -> None:
@@ -729,6 +747,44 @@ class Engine:
         self._send(p.encode_frame(p.Sub.CHANNEL_INFO, bytes(rec)))
         self.colors[strip.id] = rgb or None
         self._emit({"t": "color", "s": strip.id, "v": rgb or None})
+
+    def strip_assign(self, layer: int, slot: int, strip_id: str | None) -> None:
+        """Put a channel or DCA on a fader strip, or clear the strip (Setup > Surface > Strip Assign).
+
+        Captured from an SQ-5 while strips were dragged on the console:
+          f7 48 09 21 <slot> <layer> <type> <id>   type 1 = channel address, 2 = DCA number, 0 0 = empty
+        """
+        if not (0 <= layer < pm.LAYER_COUNT and 0 <= slot < pm.LAYER_SLOTS):
+            return
+        strip = self.reg.by_id.get(strip_id) if strip_id else None
+        if strip_id and (strip is None or strip.kind in ("mg", "sys")):
+            return
+        kind, ident = (0, 0) if strip is None else (2, strip.index - 1) if strip.kind == "dca" else (1, strip.addr)
+        if self._send(p.raw_dsp(0x48, 0x09, 0x21, slot, layer, kind, ident)) and self.layers is not None:
+            # Show it at once; the next state blob confirms it or puts the desk's truth back.
+            self.layers = [row[:] for row in self.layers]
+            self.layers[layer][slot] = strip.id if strip else None
+            self._emit({"t": "layers", "v": self.layers})
+            self._reread_until = time.monotonic() + BLOB_GUARD_S + 2.5
+
+    def soft_assign(self, key: int, code: int, strip_id: str | None) -> None:
+        """Assign a function to a soft key (Setup > Surface > Soft Controls, then Apply).
+
+        Captured from an SQ-5 while each function was applied on the console:
+          f7 52 20 0c <key> <function> <sub option> <option>
+        Only functions whose option is decoded can be assigned (pm.SOFT_OPTION).
+        """
+        want = pm.SOFT_OPTION.get(code)
+        if want is None or not 0 <= key < pm.SOFT_KEYS:
+            return
+        arg = 0
+        if want:
+            strip = self.reg.by_id.get(strip_id or "")
+            if strip is None or strip.kind != want:
+                return
+            arg = strip.addr if want == "mix" else strip.index - 1
+        if self._send(p.raw_dsp(0x52, 0x20, 0x0C, key, code, 0, arg)):
+            self._reread_until = time.monotonic() + BLOB_GUARD_S + 2.5  # the state blob shows the result
 
     def patch_input(self, source: str, socket: int, strip_id: str) -> None:
         strip = self.reg.by_id.get(strip_id)

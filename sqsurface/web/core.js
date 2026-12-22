@@ -16,6 +16,7 @@ export const S = {
   softkeys: null, // SoftKey assignments as read from the desk (16 keys)
   patch: null, // { in: {ip1: 'Local 1'}, out: [{i, s, lr, txt}] } as read from the desk
   groups: {}, // id -> [DCA membership bits, mute group bits]
+  gangs: null, // { members: 8 lists of strip ids, attrs: 8 bit masks } read from the desk
   colors: {}, // LCD colours as read from the desk: id -> '#rrggbb' | null (none)
   cfg: {}, // persisted, shared UI settings: softkeys, talkback
   meters: { v: {}, gr: {} },
@@ -101,7 +102,7 @@ function apply(m) {
       fire('hello');
       break;
     case 'snap':
-      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, groups: m.groups ?? {}, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
+      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, groups: m.groups ?? {}, gangs: m.gangs ?? null, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
       fire('snap');
       break;
     case 'batch':
@@ -114,6 +115,10 @@ function apply(m) {
     case 'name':
       S.names[m.s] = m.v;
       fire('name', m.s);
+      break;
+    case 'gangs':
+      S.gangs = m.v;
+      fire('cfg');
       break;
     case 'grp':
       S.groups[m.s] = m.v;
@@ -315,12 +320,17 @@ export function fmt(s, k, v = val(s, k)) {
       return v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v < 1 ? Math.round(v * 1000) + ' us' : v.toFixed(v < 10 ? 1 : 0) + ' ms';
     case 'delay':
       return v.toFixed(1) + ' ms';
+    case 'pct':
+      return Math.round(v) + ' %';
     case 'enum':
       if (k === 'comp.ratio') return (S.meta.compRatios[v] ?? 'inf') + ':1';
       if (k === 'hpf.slope') return (S.meta.hpfSlopes[v] ?? '?') + ' dB/oct';
       if (k.endsWith('.shape')) return S.meta.peqShapes[v] ?? `Type ${v}`;
       if (k.endsWith('.width')) return (S.meta.peqWidths[v]?.[0] ?? '?') + ' oct';
       if (k === 'comp.sc.type') return S.meta.scFilters[v] ?? `Type ${v}`;
+      if (k === 'sg.type') return S.meta.sigTypes[v] ?? `Type ${v}`;
+      if (k === 'pafl.source') return S.meta.paflSources[v] ?? `Source ${v}`;
+      if (k === 'surf.delayunits') return S.meta.delayUnits[v] ?? `Unit ${v}`;
       return String(v);
     default:
       return String(Math.round(v * 100) / 100);
@@ -372,7 +382,7 @@ export const layers = () => (S.layers ? S.layers.map((l) => l.slice(0, 16)) : de
  *  factory layout: Mute Groups 1-6, unassigned, Global Tap Tempo (Reference Guide 17.1). */
 export function softkeys() {
   if (S.softkeys) return S.softkeys.slice(0, 8);
-  return [...Array.from({ length: 6 }, (_, i) => ({ type: 'mg', n: i + 1 })), { type: 'none' }, { type: 'tap' }];
+  return [...Array.from({ length: 6 }, (_, i) => ({ type: 'mg', code: 2, n: i + 1, s: 'mg' + (i + 1) })), { type: 'none', code: 0 }, { type: 'tap', code: 0x14 }];
 }
 
 /** Which (strip, key) a fader strip controls in the current sends-on-faders state. */

@@ -161,9 +161,10 @@ class Bool:
     kind: str = "bool"
     lo: float = 0
     hi: float = 1
+    on: int = 1  # wire value for "on" (the talkback assign uses 0x0100)
 
     def to_wire(self, v: float) -> int:
-        return 1 if v else 0
+        return self.on if v else 0
 
     def from_wire(self, w: int) -> bool:
         return w != 0
@@ -271,7 +272,7 @@ class DelayMs:
     """Channel delay, 96 wire units (samples at 96 kHz) per ms."""
 
     lo: float = 0
-    hi: float = 341
+    hi: float = 341  # the PAFL bus delay runs to 682 ms on the same scale
     kind: str = "delay"
 
     def to_wire(self, v: float) -> int:
@@ -337,3 +338,11 @@ PEQ_WIDTHS: tuple[tuple[str, float], ...] = (
 # Compressor side chain filter type codes.
 SC_FILTERS: dict[int, str] = {11: "HPF", 8: "BPF", 10: "LPF"}
 SC_FILTER_ORDER: tuple[int, ...] = (11, 8, 10)
+
+# Setup > Audio lists (wire codes captured from an SQ-5 while the console was operated).
+SIG_TYPES = {0: "Sine", 1: "White noise", 2: "Pink noise", 3: "Band-pass noise"}
+# Input to PAFL Source. 3 is confirmed (the desk's resting value); 0 / 2 / 4 are in the order the
+# options were tapped on the console.
+PAFL_SOURCES = {0: "Post Preamp", 2: "Post PEQ", 4: "Post Compressor", 3: "Post Delay/AMM"}
+PAFL_SOURCE_ORDER = [0, 2, 4, 3]
+DELAY_UNITS = {0: "Milliseconds (ms)", 1: "Metres (m)", 2: "Feet (ft)", 3: "Samples"}

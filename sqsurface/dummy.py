@@ -65,8 +65,8 @@ class DummyDesk:
         elif fmt == "u8":
             self.blob[off] = raw & 0xFF
         else:
-            bit = int(fmt[3:])
-            self.blob[off] = (self.blob[off] & ~(1 << bit)) | ((1 if raw else 0) << bit)
+            shift, mask = pm.blob_field(fmt)
+            self.blob[off] = (self.blob[off] & ~(mask << shift)) | ((min(raw, mask) if mask > 1 else (1 if raw else 0)) << shift)
 
     def _raw(self, s: Strip, prm: Param) -> int:
         if not self._has_blob(s, prm):
@@ -77,7 +77,8 @@ class DummyDesk:
             return self.blob[off] | (self.blob[off + 1] << 8)
         if fmt == "u8":
             return self.blob[off]
-        return (self.blob[off] >> int(fmt[3:])) & 1
+        shift, mask = pm.blob_field(fmt)
+        return (self.blob[off] >> shift) & mask
 
     def get(self, strip_id: str, key: str) -> Any:
         s = self.reg.by_id[strip_id]
@@ -139,6 +140,9 @@ class DummyDesk:
                 self._put(s, prm, prm.codec.to_wire(prm.default))
         self._set_layers()
         self._set_surface_tables()
+        for s in self.reg.strips:  # no input is in a gang
+            if s.kind in ("ip", "st"):
+                self.blob[884 + s.addr * 336 + pm.CH_GANG] = 0xFF
         palette = {"ip": b"\x00\x00\xff", "mix": b"\xff\xff\x00", "lr": b"\xff\x00\x00", "fxr": b"\x00\xff\xff", "fxs": b"\x00\xff\xff"}
         for s in self.reg.strips:
             if s.kind in palette:
@@ -265,13 +269,23 @@ class DummyDesk:
         if d.cat == 0x02:
             self._on_scene(d)
             return
-        if d.cat == 0x0B:
-            return  # talkback and patching: accepted, nothing to simulate
-        hit = self.reg.resolve(d)
-        if hit is None:
+        if d.cat == 0x09 and d.reg == 0x21:  # strip assign: [slot][layer][type][id]
+            if d.mod < pm.LAYER_COUNT and d.ch < pm.LAYER_SLOTS:
+                o = pm.LAYER_BASE + d.mod * pm.LAYER_STRIDE + 1 + d.ch * 3
+                self.blob[o : o + 2] = bytes((d.val & 0xFF, d.val >> 8))
+                self._broadcast(d.encode())
             return
+        if d.cat == 0x20 and d.reg == 0x0C:  # soft key assign: [key][function][sub option][option]
+            if d.ch < pm.SOFT_KEYS:
+                o = pm.SOFT_BASE + d.ch * 8
+                self.blob[o : o + 4] = bytes((d.val >> 8, 0, d.mod, d.val & 0xFF))
+                self._broadcast(d.encode())
+            return
+        hit = self.reg.resolve_sys(d) or self.reg.resolve(d)
+        if hit is None:
+            return  # e.g. talk key and patching: accepted, nothing to simulate
         strip, prm = hit
-        self._put(strip, prm, d.val)
+        self._put(strip, prm, prm.wire_value(d))
         self._broadcast(d.encode())  # the desk echoes changes to every client, sender included
 
     def _on_scene(self, d: p.Dsp) -> None:

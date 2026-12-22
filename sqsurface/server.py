@@ -2,7 +2,7 @@
 
 WebSocket messages are JSON objects with a `t` (type) field.
   server -> browser : hello, snap, batch[p|name|scene|...], conn, ui, mon, m (meters), found
-  browser -> server : set, name, color, scene, talk, tb, patchIn, patchOut, target, discover, ui, mon, raw
+  browser -> server : set, name, color, scene, talk, assign, patchIn, patchOut, target, discover, ui, mon, raw
 """
 
 from __future__ import annotations
@@ -116,14 +116,16 @@ class Hub:
                 e.scene_delete(n)
             elif op == "rename":
                 e.scene_rename(n, str(m.get("name", "")))
+        elif t == "soft":
+            e.soft_assign(int(m["key"]), int(m["code"]), m.get("s") or None)
         elif t == "talk":
             e.talk_set(bool(m["v"]))
-        elif t == "tb":
-            e.talk_config(str(m["k"]), m["v"])
         elif t == "name":
             e.set_name(str(m["s"]), str(m["v"]))
         elif t == "color":
             e.set_color(str(m["s"]), m.get("v"))
+        elif t == "assign":
+            e.strip_assign(int(m["layer"]), int(m["slot"]), m.get("s") or None)
         elif t == "patchIn":
             e.patch_input(str(m["src"]), int(m["socket"]), str(m["s"]))
         elif t == "patchOut":

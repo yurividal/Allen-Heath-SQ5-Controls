@@ -158,7 +158,8 @@ function softLabel(a) {
   switch (a?.type) {
     case 'mg': return S.names['mg' + a.n] ?? `MGrp ${a.n}`; // the name set on the desk, else MGrpN
     case 'tap': return 'Tap';
-    case 'unknown': return `?${a.code}:${a.n}`;
+    case 'fn': return a.label;
+    case 'mix': return S.names[a.s] ?? a.s;
     case 'scene': return `Scene ${a.n}`;
     case 'go': return 'Scene Go';
     case 'next': return 'Scene +';
@@ -174,7 +175,8 @@ function softPress(a) {
   switch (a?.type) {
     case 'mg': return toggle('mg' + a.n, 'on');
     case 'tap': return fire('toast', 'Tap Tempo is not available over this protocol');
-    case 'unknown': return fire('toast', 'This SoftKey function is not decoded yet');
+    case 'fn': return fire('toast', `${a.label}: this soft key function only works on the desk itself`);
+    case 'mix': return setUi('mix', ui.mix === a.s ? 'lr' : a.s);
     case 'scene': return send({ t: 'scene', op: 'recall', n: a.n });
     case 'go': return send({ t: 'scene', op: 'recall', n: sel });
     case 'next': return send({ t: 'scene', op: 'select', n: Math.min(300, sel + 1) });
@@ -197,6 +199,7 @@ function paintSoft() {
     el.onclick = () => softPress(a);
     lit(el, false);
     if (a.type === 'mg') softScope.bind('mg' + a.n, 'on', (v) => lit(el, v, '#ff3b30'));
+    else if (a.type === 'mix') (softScope.on('ui:mix', () => lit(el, ui.mix === a.s, '#3ddc5a')), lit(el, ui.mix === a.s, '#3ddc5a'));
     else if (a.type === 'mute') softScope.bind(a.s, 'mute', (v) => lit(el, v, '#ff3b30'));
     else if (a.type === 'pafl') softScope.bind(a.s, 'pafl', (v) => lit(el, v, '#ffd60a'));
     else if (a.type === 'talk') {
@@ -385,7 +388,7 @@ export function buildSurface(root) {
   const kHpf = inKey('hpf.on'), kGate = inKey('gate.on'), kComp = inKey('comp.on'), kPeq = inKey('peq.on'); // prettier-ignore
   const ledPre = led('r', 'Pk'), ledIns = led('g', 'Insert Active'), ledGate = led('r', 'GR'), ledCompGr = led('r', 'GR'), ledCompPk = led('r', 'Pk'); // prettier-ignore
   const proc = h('div.proc', {},
-    h('div.proc-row.r1', {}, h('div.grp', {}, h('label', {}, 'Preamp'), rGain, ledPre), key('Library', 'k-plain disabled', null, NA)),
+    h('div.proc-row.r1', {}, h('div.grp', {}, h('label', {}, 'Preamp'), rGain, ledPre), key('Library', 'k-plain', () => fire('library'), 'Library of the screen in view')),
     h('div.proc-row.r2', {}, h('div.grp', {}, h('label', {}, 'HPF'), h('div.pair', {}, kHpf, rHpf)), ledIns),
     h('div.proc-row.r3', {}, h('div.softs-v', {}, softKey(0), softKey(1), softKey(2)), h('div.grp', {}, h('label', {}, 'Gate'), h('div.pair', {}, kGate, rGate), ledGate)),
     h('div.proc-row.r4', {}, h('div.grp', {}, h('label', {}, 'Comp'), h('div.pair', {}, kComp, rComp), h('div.pair', {}, ledCompGr, ledCompPk))),
@@ -395,7 +398,7 @@ export function buildSurface(root) {
   const screenHost = h('div.screen');
   const PAGES = [['processing', 'Processing'], ['routing', 'Routing'], ['meters', 'Meters'], ['fx', 'FX'], ['scenes', 'Scenes'], ['setup', 'Setup'], ['utility', 'Utility'], ['io', 'I/O']]; // prettier-ignore
   const pageKeys = PAGES.map(([id, label]) => {
-    const k = key(label, 'k-screen' + (id === 'processing' || id === 'routing' ? ' green' : ''), () => setUi('page', id));
+    const k = key(label, 'k-screen' + (id === 'processing' || id === 'routing' ? ' green' : ''), () => (ui.page === id ? fire('pagehome', id) : setUi('page', id)));
     k.dataset.page = id;
     return k;
   });

@@ -2,6 +2,13 @@
 // Page names and block order follow the SQ Reference Guide V1.6 (section 4.9); the drawing of each
 // page is this app's own, limited to what the MixPad protocol exposes.
 import { S, ui, on, fire, setUi, Scope, val, valOr, pmeta, has, send, setParam, toggle, nudge, fmt, toPos, fromPos, h, stripColor, layers, softkeys, saveCfg, online, PALETTE } from './core.js'; // prettier-ignore
+import { pageRouting, routingTitle, routingHome } from './pages_routing.js';
+import { pageMeters, metersTitle } from './pages_meters.js';
+import { pageFx, openFxLibrary } from './pages_fx.js';
+import { pageScenes } from './pages_scenes.js';
+import { pageSetup } from './pages_setup.js';
+import { pageUtility, utilityTitle } from './pages_utility.js';
+import { pageIo, ioTitle } from './pages_io.js';
 
 const TITLES = { processing: 'Processing', routing: 'Routing', meters: 'Meters', fx: 'FX', scenes: 'Scene Manager', setup: 'Setup', utility: 'Utility', io: 'I/O' };
 const BLOCKS = { preamp: 'Preamp', hpf: 'Filter', gate: 'Gate', insert: 'Insert', peq: 'PEQ', comp: 'Compressor' };
@@ -10,9 +17,16 @@ const BAND_COLORS = { lf: '#e04fd0', lm: '#35c6d8', hm: '#2b7de0', hf: '#e03a2e'
 
 let scope = new Scope();
 let body, toastEl, retitle = () => {};
-const tab = { processing: 'preamp', procView: 'single', setup: 'connection', sceneSel: 1, meters: 'in1', io: 'outputs', fx: 1 };
+const tab = { processing: 'preamp', procView: 'single', setup: 'connection', audio: 'pafl', surf: 'strips', sceneSel: 1, meters: 'in1', io: 'outputs', fx: 1 };
 
 const note = (text) => h('p.note', {}, text);
+/** Marks a control that is drawn like the desk's but does nothing yet: red * and a hover message. */
+function ni(el) {
+  el.classList.add('ni');
+  el.title = 'Not yet implemented';
+  el.append(h('sup.nistar', {}, '*'));
+  return el;
+}
 const btn = (label, onclick, cls = '') => h('button.btn ' + cls, { type: 'button', onclick }, label);
 /** Black or white text, whichever reads on the given '#rrggbb' background. */
 const ink = (c) => (parseInt(c.slice(1, 3), 16) * 0.3 + parseInt(c.slice(3, 5), 16) * 0.59 + parseInt(c.slice(5, 7), 16) * 0.11 > 140 ? '#1a1a1a' : '#fff');
@@ -190,8 +204,16 @@ function freqGraph(s, w, ht, { top, bottom, dbs, bands }) {
   return cv;
 }
 
-function dynGraph(s, kind) {
-  const cv = h('canvas.graph', { width: 250, height: 200 });
+/** Output level of a gate or compressor for one input level (dB), without make-up gain. */
+function prXfer(s, kind, db) {
+  const thr = valOr(s, kind + '.thr');
+  if (kind === 'comp') return db > thr ? thr + (db - thr) / (S.meta.compRatios[valOr(s, 'comp.ratio')] ?? 1e6) : db;
+  return db < thr ? db - valOr(s, 'gate.depth') : db;
+}
+
+/** Transfer curve of the gate or compressor: input level across, output level up (Reference Guide 7.4, 7.8). */
+function dynGraph(s, kind, w = 250, ht = 200) {
+  const cv = h('canvas.graph', { width: w, height: ht });
   const lo = -72, hi = 12, P = (db) => ((db - lo) / (hi - lo)) * cv.width, Q = (db) => cv.height - ((db - lo) / (hi - lo)) * cv.height; // prettier-ignore
   const draw = () => {
     const g = cv.getContext('2d');
@@ -206,17 +228,20 @@ function dynGraph(s, kind) {
       g.fillText(db, P(db) + 3, cv.height - 4);
       g.fillText(db, 3, Q(db) - 3);
     }
-    const thr = valOr(s, kind + '.thr');
-    g.strokeStyle = val(s, kind + '.on') ? '#ffe600' : '#c9d3da';
-    g.lineWidth = 2.5;
-    g.beginPath();
-    for (let db = lo; db <= hi; db += 1) {
-      let out = db;
-      if (kind === 'comp' && db > thr) out = thr + (db - thr) / (S.meta.compRatios[valOr(s, 'comp.ratio')] ?? 1e6);
-      if (kind === 'gate' && db < thr) out = db - valOr(s, 'gate.depth');
-      db === lo ? g.moveTo(P(db), Q(Math.max(lo, out))) : g.lineTo(P(db), Q(Math.max(lo, out)));
-    }
-    g.stroke();
+    const line = (gain, color, width) => {
+      g.strokeStyle = color;
+      g.lineWidth = width;
+      g.beginPath();
+      for (let db = lo; db <= hi; db += 1) {
+        const out = Math.max(lo, prXfer(s, kind, db) + gain);
+        db === lo ? g.moveTo(P(db), Q(out)) : g.lineTo(P(db), Q(out));
+      }
+      g.stroke();
+    };
+    // Compressor: grey line = curve before make-up gain, as on the desk.
+    const gain = kind === 'comp' ? valOr(s, 'comp.gain') : 0;
+    if (gain) line(0, '#9fb0c4', 1.2);
+    line(gain, val(s, kind + '.on') ? '#ffe600' : '#c9d3da', 2.5);
   };
   for (const k of Object.keys(S.meta.kinds[S.strips[s].kind])) if (k.startsWith(kind + '.')) scope.bind(s, k, draw);
   return cv;
@@ -233,295 +258,509 @@ function nameEditor(s) {
 }
 
 const sourceOf = (s) => S.patch?.in?.[s] ?? '';
-/** Channel overview column: name, source, gain, then one button per processing block. */
-function chanCol(s, active, onPick) {
-  const pick = (id) => () => onPick(id);
-  const blk = (id, onKey, ...kids) => {
-    const el = h('div.cblk' + (active === id ? '.active' : ''), { onclick: pick(id) }, ...kids);
-    if (has(s, onKey)) scope.bind(s, onKey, (v) => el.classList.toggle('in', !!v));
-    return el;
-  };
-  const kids = [h('div.cname', { style: tint(s), title: 'Show the whole bank', onclick: pick('bank') }, S.names[s] ?? s)];
-  if (has(s, 'gain')) {
-    const knob = h('i.cknob');
-    scope.bind(s, 'gain', (v) => (knob.style.transform = `rotate(${toPos(pmeta(s, 'gain'), v ?? 0) * 270 - 135}deg)`));
-    kids.push(h('div.cpre' + (active === 'preamp' ? '.active' : ''), { onclick: pick('preamp') }, h('small', {}, sourceOf(s)), h('div', {}, knob, live(s, 'gain', (v) => (v === null ? '--' : Math.round(v))), h('small', {}, 'dB'))));
-  } else if (has(s, 'trim')) kids.push(blk('preamp', 'delay.on', h('span', {}, 'Trim'), live(s, 'trim')));
-  if (has(s, 'hpf.on')) kids.push(blk('hpf', 'hpf.on', h('span', {}, 'HPF'), live(s, 'hpf.freq', (v) => fmt(s, 'hpf.freq', v).replace(' ', ''))));
-  if (has(s, 'gate.on')) kids.push(blk('gate', 'gate.on', h('span', {}, 'Gate'), live(s, 'gate.thr')));
-  if (has(s, 'insert.on')) kids.push(blk('insert', 'insert.on', h('span', {}, 'Insert')));
-  if (has(s, 'peq.on')) kids.push(blk('peq', 'peq.on', h('span', {}, 'PEQ'), h('i.eqicon')));
-  if (has(s, 'comp.on')) kids.push(blk('comp', 'comp.on', h('span', {}, 'Comp'), live(s, 'comp.ratio')));
-  if (has(s, 'pan')) {
-    const dot = h('i');
-    scope.bind(s, 'pan', (v) => (dot.style.left = ((v ?? 0) + 100) / 2 + '%'));
-    kids.push(h('div.cpan', {}, h('span', {}, 'Pan'), h('div.panarc', {}, dot), h('small', {}, 'MainLR')));
-  }
-  return h('div.chancol', {}, ...kids);
+
+// -- Processing screen helpers (Reference Guide V1.6 chapter 7; class prefix pr-) --
+const PR_MIX = ['grp', 'mix', 'lr', 'mtx']; // mix channels: Mix Ext In, Insert, GEQ, PEQ, Compressor
+const PR_DB = ['Pk', '+10', '0', '-10', '-20', '-30', '-40', '-50', '-60', '-72'];
+const PR_LVL = ['Pk', '+10', '0', '-10', '-20', '-30', '-40'];
+const PR_GEQ = ['31', '40', '50', '63', '80', '100', '125', '160', '200', '250', '315', '400', '500', '630', '800', '1k', '1k25', '1k6', '2k', '2k5', '3k15', '4k', '5k', '6k3', '8k', '10k', '12k5', '16k'];
+// Source Select list (7.1). Only the four socket types can be patched over the protocol.
+const PR_SRC = [['none', 'Unassigned'], ['local', 'Local Socket'], ['slink', 'SLink Socket'], ['usb', 'USB Port'], ['ioport', 'IO Port'], ['siggen', 'Signal Generator']];
+const PR_SRC_CODE = { Local: 'local', SLink: 'slink', USB: 'usb', 'I/O Port': 'ioport' };
+// Library per screen (table in 11.5). Factory items are the ones the guide names; user items are not readable.
+const PR_LIB = {
+  preamp: ['Preamp Model', ['No Model', 'Tube Stage']],
+  gate: ['Gate', []],
+  geq: ['GEQ', ['Constant-Q', 'Proportional-Q', 'Hybrid GEQ', 'Digi GEQ']],
+  peq: ['PEQ', []],
+  comp: ['Compressor', ['Ducker Mode', 'Opto', '16T', '16VU', 'Peak Limiter 76', 'Mighty', 'OptTronik', 'Bus']],
+};
+const prIsMix = (s) => PR_MIX.includes(S.strips[s]?.kind);
+const prIsIn = (s) => ['ip', 'st'].includes(S.strips[s]?.kind);
+/** Which library the Library key opens for the current view, or null when it would not light. */
+function prLibFor(s, view) {
+  if (view === 'bank') return prIsIn(s) ? ['Input Channel', []] : prIsMix(s) ? ['Mix Channel', []] : null;
+  if (view === 'preamp' && !prIsIn(s)) return null;
+  return PR_LIB[view] ?? null;
 }
 
+/** Navy selection box with white frame (source type, socket, side chain source...). */
+const prBox = (text, cls = '', onclick = null) => h('button.vbtn.pr-box ' + cls, { type: 'button', onclick }, text);
+/** Value box drawn like a parameter tile, for values the protocol does not expose. */
+const prStatic = (label, text, cls = '') => h('div.tile.pr-static ' + cls, {}, h('span', {}, label), h('div.vb', {}, h('b', {}, text), h('u', {}, h('i'))));
+/** Replaces the text of a tile's value box with the desk's own wording. */
+function prRetext(el, s, k, f, alsoSys = null) {
+  if (!el) return el;
+  const b = el.querySelector('.vb b');
+  const paint = () => val(s, k) !== null && (b.textContent = f(val(s, k)));
+  scope.bind(s, k, paint);
+  if (alsoSys && has('sys', alsoSys)) scope.bind('sys', alsoSys, paint);
+  return el;
+}
+/** Channel delay value in the unit chosen in Surface Prefs. Metres and feet depend on a temperature
+ *  setting that is not decoded, so those two fall back to milliseconds. */
+const prDelayTile = (s) => prRetext(tile(s, 'delay.time', ''), s, 'delay.time', (v) => (val('sys', 'surf.delayunits') === 3 ? Math.round(v * 96) + ' S' : v.toFixed(2) + ' ms'), 'surf.delayunits');
+const prRound = (label, cls = '') => h('div.inkey', {}, h('span', {}, label), h('span.sqb.round ' + cls));
+const prScale = (labels, cls = '') => h('div.pr-scale ' + cls, {}, ...labels.map((t) => h('span', {}, t)));
+/** Vertical meter bar. `get` returns dB; cls 'gr' fills from the top (gain reduction). */
+function prMeter(get, lo, hi, cls = '') {
+  const fill = h('i');
+  scope.on('meters', () => {
+    const db = get();
+    fill.style.height = (db === undefined || db === null ? 0 : Math.max(0, Math.min(1, (db - lo) / (hi - lo))) * 100) + '%';
+  });
+  return h('div.pr-meter ' + cls, {}, fill);
+}
+const prLevel = (s, lo = -40) => prMeter(() => S.meters.v?.[s], lo, 20);
+/** Gain reduction meter 0..-30 dB: red while the block is in, white when out (7.4, 7.8). */
+function prGr(s, kind) {
+  const el = prMeter(() => S.meters.gr?.[s]?.[kind === 'comp' ? 1 : 0], 0, 30, 'gr');
+  scope.bind(s, kind + '.on', (v) => el.classList.toggle('out', !v));
+  return el;
+}
+/** Histogram: the last 12 seconds of gain reduction, moving right to left. */
+function prHisto(s, kind) {
+  const W = 300, H = 60, SPAN = 12000, idx = kind === 'comp' ? 1 : 0;
+  const cv = h('canvas.pr-histo', { width: W, height: H });
+  const buf = ((tab.prHist ??= {})[s + kind] ??= []);
+  const draw = () => {
+    const now = Date.now(), g = cv.getContext('2d'); // prettier-ignore
+    while (buf.length && now - buf[0][0] > SPAN) buf.shift();
+    g.fillStyle = '#16263a';
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = val(s, kind + '.on') ? '#b3323a' : '#aab4bd';
+    g.beginPath();
+    g.moveTo(W, 0);
+    let x = W;
+    for (let i = buf.length - 1; i >= 0; i--) {
+      x = W - ((now - buf[i][0]) / SPAN) * W;
+      g.lineTo(x, Math.min(H, (buf[i][1] / 30) * H));
+    }
+    g.lineTo(x, 0);
+    g.fill();
+    g.strokeStyle = 'rgba(255,255,255,0.45)';
+    g.fillStyle = '#fff';
+    g.font = 'bold 9px sans-serif';
+    g.lineWidth = 1;
+    for (const db of [10, 20]) {
+      g.beginPath(); g.moveTo(0, (db / 30) * H); g.lineTo(W, (db / 30) * H); g.stroke(); // prettier-ignore
+      g.fillText('-' + db, 3, (db / 30) * H - 2);
+    }
+  };
+  scope.on('meters', () => {
+    const now = Date.now(), last = buf.length ? buf[buf.length - 1][0] : now; // prettier-ignore
+    if (now - last > 1500) buf.push([last + 1, 0], [now - 1, 0]); // the screen was away: no data for that stretch
+    buf.push([now, S.meters.gr?.[s]?.[idx] ?? 0]);
+    draw();
+  });
+  draw();
+  return cv;
+}
+/** Small line icons: PEQ band modes and side chain filter types. */
+function prIcon(type, color = '#fff') {
+  const cv = h('canvas.pr-icon', { width: 26, height: 16 });
+  const LINES = {
+    loshelf: [[[2, 3], [9, 3], [14, 8], [24, 8]], [[2, 13], [9, 13], [14, 8]]],
+    hishelf: [[[24, 3], [17, 3], [12, 8], [2, 8]], [[24, 13], [17, 13], [12, 8]]],
+    bell: [[[2, 8], [9, 8], [13, 3], [17, 8], [24, 8]], [[9, 8], [13, 13], [17, 8]]],
+    hpf: [[[2, 13], [10, 4], [24, 4]]],
+    lpf: [[[24, 13], [16, 4], [2, 4]]],
+    bpf: [[[2, 13], [9, 4], [17, 4], [24, 13]]],
+  };
+  const g = cv.getContext('2d');
+  g.strokeStyle = color;
+  g.lineWidth = 1.6;
+  for (const line of LINES[type] ?? []) {
+    g.beginPath();
+    line.forEach(([x, y], n) => (n ? g.lineTo(x, y) : g.moveTo(x, y)));
+    g.stroke();
+  }
+  return cv;
+}
+/** Thumbnail of the gate / compressor curve for the channel overview column. */
+function prThumb(s, kind) {
+  const W = 54, H = 24, cv = h('canvas.pr-thumb', { width: W, height: H });
+  const lo = -72, hi = 12, P = (db) => ((db - lo) / (hi - lo)) * W, Q = (db) => H - ((db - lo) / (hi - lo)) * H; // prettier-ignore
+  const draw = () => {
+    const g = cv.getContext('2d');
+    g.fillStyle = '#16263a';
+    g.fillRect(0, 0, W, H);
+    g.strokeStyle = val(s, kind + '.on') ? '#ffe600' : '#e8eef2';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    for (let db = lo; db <= hi; db += 2) {
+      const out = Math.max(lo, prXfer(s, kind, db));
+      db === lo ? g.moveTo(P(db), Q(out)) : g.lineTo(P(db), Q(out));
+    }
+    g.stroke();
+  };
+  for (const k of ['on', 'thr', kind === 'comp' ? 'ratio' : 'depth']) scope.bind(s, `${kind}.${k}`, draw);
+  return cv;
+}
+/** Pop-up over the page, with the desk's X at the top right (4.3). */
+function prPop(title, cls, ...kids) {
+  const close = () => ((tab.prPop = null), render());
+  return h('div.pr-pop', { onclick: (e) => e.target === e.currentTarget && close() },
+    h('div.pr-popbox ' + cls, {}, h('div.pr-poph', {}, h('span', {}, title), h('button.pr-x', { type: 'button', title: 'Close', onclick: close }, 'X')), ...kids)); // prettier-ignore
+}
+/** Library pop-up (7.1 DEEP Preamp picture, 11.5): list, Factory / User, Recall, Store New, Overwrite, Delete. */
+function prLibPop(lib) {
+  const [name, factory] = lib;
+  tab.prLibTab ??= 'factory';
+  const items = tab.prLibTab === 'factory' ? factory : [];
+  const sel = items.includes(tab.prLibSel) ? tab.prLibSel : null;
+  const pickTab = (id) => () => ((tab.prLibTab = id), render());
+  const act = (label) => ni(h('button.sqb.pr-libact', { type: 'button' }, label));
+  return prPop(name + ' Library', 'pr-lib',
+    h('div.pr-libname', {}, h('span', {}, 'Name:'), ni(h('div.vbtn.pr-libfield', {}, sel ?? ''))),
+    h('div.pr-libbody', {},
+      h('div.pr-liblist', {}, ...items.map((it) => h('button.pr-libitem' + (it === sel ? '.on' : ''), { type: 'button', onclick: () => ((tab.prLibSel = it), render()) }, it))),
+      h('div.pr-libside', {},
+        h('div.pr-libtabs', {}, h('button.stab' + (tab.prLibTab === 'factory' ? '.active' : ''), { type: 'button', onclick: pickTab('factory') }, 'Factory'), h('button.stab' + (tab.prLibTab === 'user' ? '.active' : ''), { type: 'button', onclick: pickTab('user') }, 'User')),
+        act('Recall'), act('Store New'), act('Overwrite'), act('Delete')))); // prettier-ignore
+}
+/** "Enter Channel name:" keyboard pop-up with the colour button (4.3). */
+function prNamePop(s) {
+  if (tab.prKb?.s !== s) tab.prKb = { s, text: S.names[s] ?? '', caps: false, num: false, col: false };
+  const st = tab.prKb;
+  const close = () => ((tab.prPop = null), (tab.prKb = null), render());
+  const input = h('input.pr-kbname', { maxlength: 6, value: st.text, style: tint(s), oninput: (e) => (st.text = e.target.value) });
+  const apply = () => (send({ t: 'name', s, v: st.text }), close());
+  input.addEventListener('keydown', (e) => e.key === 'Enter' && apply());
+  const type = (c) => () => {
+    st.text = c === '\b' ? st.text.slice(0, -1) : (st.text + c).slice(0, 6);
+    input.value = st.text;
+  };
+  const key = (c) => h('button.pr-key', { type: 'button', onclick: type(st.caps ? c.toUpperCase() : c) }, st.caps ? c.toUpperCase() : c);
+  const flip = (k) => () => ((st[k] = !st[k]), render());
+  const rows = [st.num ? '1234567890' : 'qwertyuiop', 'asdfghjkl', 'zxcvbnm'].map((r) => [...r].map(key));
+  const swatches = Object.entries(PALETTE).map(([name, rgb]) =>
+    h('button.swatch', { type: 'button', title: name, style: { background: rgb ?? '#16181b' }, onclick: () => send({ t: 'color', s, v: rgb }) }));
+  return prPop('Enter Channel name:', 'pr-kb',
+    input,
+    h('div.pr-krow', {}, ...rows[0]),
+    h('div.pr-krow', {}, ...rows[1]),
+    h('div.pr-krow', {}, h('button.pr-key.wide' + (st.caps ? '.on' : ''), { type: 'button', title: 'Shift', onclick: flip('caps') }, '^'), ...rows[2], h('button.pr-key.wide', { type: 'button', title: 'Backspace', onclick: type('\b') }, '<')),
+    st.col ? h('div.pr-krow', {}, ...swatches) : null,
+    h('div.pr-krow', {}, h('button.pr-key.fn', { type: 'button', onclick: close }, 'Cancel'), h('button.pr-key.wide' + (st.num ? '.on' : ''), { type: 'button', onclick: flip('num') }, '123'),
+      h('button.pr-key.space', { type: 'button', onclick: type(' ') }, '\u2423'), h('button.pr-key.wide.pr-colkey' + (st.col ? '.on' : ''), { type: 'button', title: 'Choose channel colour', onclick: flip('col') }),
+      h('button.pr-key.fn', { type: 'button', onclick: apply }, 'Apply'))); // prettier-ignore
+}
+
+/** Current source of an input channel as { src, socket, type, num } from the desk's input patch. */
+function prSource(s) {
+  const m = sourceOf(s).match(/^(.*?)\s*([\d/]+)$/);
+  const src = m ? PR_SRC_CODE[m[1]] ?? 'none' : 'none';
+  return { src, num: m && src !== 'none' ? m[2] : '', socket: m ? parseInt(m[2], 10) || 1 : 1 };
+}
+const prSrcLabel = (src) => PR_SRC.find(([id]) => id === src)?.[1] ?? 'Unassigned';
+
+/** Preamp screen: input channels (7.1) and Mix Ext In of mix channels (7.2). */
+function prPreamp(s) {
+  const mix = !prIsIn(s), stereo = S.strips[s].kind === 'st'; // prettier-ignore
+  const cur = prSource(s);
+  const pend = !mix && tab.prSrc?.s === s ? tab.prSrc : null;
+  const shown = pend ?? cur;
+  scope.on('patch', () => ui.page === 'processing' && render());
+  const stage = (socket) => ((tab.prSrc = { s, src: shown.src, socket: Math.max(1, Math.min(128, socket)) }), render());
+  // Socket number: wheel or vertical drag steps through the sockets, then Apply patches it.
+  const sock = prBox(mix || shown.src === 'none' ? '' : pend ? String(pend.socket) : cur.num, 'pr-sock' + (pend ? ' pend' : ''));
+  if (!mix && shown.src !== 'none') {
+    sock.addEventListener('wheel', (e) => (e.preventDefault(), stage(shown.socket + (e.deltaY < 0 ? 1 : -1))), { passive: false });
+    sock.addEventListener('pointerdown', (e) => {
+      const y0 = e.clientY;
+      sock.setPointerCapture(e.pointerId);
+      sock.addEventListener('pointerup', (ev) => Math.abs(ev.clientY - y0) > 6 && stage(shown.socket + Math.round((y0 - ev.clientY) / 12)), { once: true });
+    });
+    sock.title = 'Scroll or drag to change the socket, then Apply';
+  }
+  const apply = () => {
+    send({ t: 'patchIn', src: pend.src, socket: pend.socket, s });
+    fire('toast', 'Input patch sent');
+    tab.prSrc = null;
+    render();
+  };
+  const srcSel = panel('Source Select', 'pr-srcsel', h('div.row.pr-nowrap', {},
+    mix ? ni(prBox('Unassigned', 'pr-type')) : prBox(prSrcLabel(shown.src), 'pr-type' + (pend ? ' pend' : ''), () => ((tab.prPop = 'src'), render())),
+    mix ? ni(sock) : sock)); // prettier-ignore
+  const okBox = h('div.pnl.pr-confirm', {},
+    h('button.sqb' + (pend ? '.go' : '.off'), { type: 'button', onclick: () => pend && apply() }, 'Apply'),
+    h('button.sqb' + (pend ? '' : '.off'), { type: 'button', onclick: () => pend && ((tab.prSrc = null), render()) }, 'Cancel'));
+  // 48V, Pad and Gain exist only when the source is a socket with a preamp.
+  const noPre = mix || !['local', 'slink'].includes(cur.src) || !has(s, 'gain');
+  const hold = (el) => h('div.inkey', {}, h('span', {}, '(Hold)'), el);
+  const socket = panel('Socket Preamp', 'pr-socket', h('div.row.spread' + (noPre ? '.pr-dim' : ''), {},
+    ...(mix ? [ni(hold(h('span.sqb.red', {}, '48V'))), ni(h('span.sqb', {}, 'Pad')), ni(prStatic('Gain', ''))] : [hold(tile(s, 'phantom', '48V', 'red')), tile(s, 'pad', 'Pad'), tile(s, 'gain', 'Gain')]))); // prettier-ignore
+  const image = stereo ? panel('Stereo Image', 'pr-sub', h('span.pr-lbl', {}, 'Mode'), ni(prBox('L / R')), ni(prStatic('Width', 'Stereo'))) : null;
+  const delay = has(s, 'delay.time') ? panel('Delay', 'pr-sub', prDelayTile(s), inKey(s, 'delay.on')) : null;
+  const trim = mix
+    ? panel('Trim', 'pr-sub', ni(h('div.inkey', {}, h('span', {}, 'Polarity'), h('span.sqb.pr-blank'))), ni(prStatic('Trim', '0.0 dB')))
+    : panel('Trim', 'pr-sub', h('div.inkey', {}, h('span', {}, 'Polarity'), tile(s, 'polarity', '', 'pr-blank')), tile(s, 'trim', 'Trim'));
+  const model = mix
+    ? h('div.pnl.pr-model', {}, h('p', {}, 'Mix External Input'), h('p', {}, 'Add signal from a single', h('br'), 'mono or stereo input source', h('br'), 'to the mix at unity gain'))
+    : h('div.pnl.pr-model', {}, ni(h('p', {}, 'Press Library to load', h('br'), 'Preamp Model')));
+  return h('div.proc.pr-pre', {},
+    h('div.pr-prel', {},
+      h('div.pr-prerow', {}, srcSel, okBox),
+      h('div.pr-prerow.grow', {},
+        h('div.col.grow', {}, socket, h('div.pr-prerow.grow.pr-end', {}, image, delay, trim)),
+        h('div.pr-mcol', {}, prLevel(s), prScale(PR_LVL)))),
+    model); // prettier-ignore
+}
+
+/** Source type list of Source Select (7.1). */
+function prSrcPop(s) {
+  const cur = tab.prSrc?.s === s ? tab.prSrc : prSource(s);
+  const choose = (id) => () => {
+    tab.prSrc = { s, src: id, socket: cur.socket || 1 };
+    tab.prPop = null;
+    render();
+  };
+  return prPop('Source Select', 'pr-srcpop', ...PR_SRC.map(([id, label]) => {
+    const live = id in { local: 1, slink: 1, usb: 1, ioport: 1 };
+    const el = h('button.pr-libitem' + (id === cur.src ? '.on' : ''), { type: 'button', onclick: live ? choose(id) : null }, label);
+    return live ? el : ni(el);
+  })); // prettier-ignore
+}
+
+/** HPF screen, titled "Filter" on the desk (7.3). */
+function prFilter(s) {
+  const slope = prRetext(tile(s, 'hpf.slope', '', 'wide'), s, 'hpf.slope', (v) => (S.meta.hpfSlopes[v] ?? '?') + 'dB Butterworth');
+  return h('div.proc', {}, freqGraph(s, 648, 206, { top: 3, bottom: -24, dbs: [0, -6, -12, -20] }),
+    h('div.row.ctl.pr-filter', {}, h('span.grow'), panel('Freq', '', tile(s, 'hpf.freq', '')), h('span.grow'), panel('Slope', '', slope), h('span.grow'), h('span.grow'), inKey(s, 'hpf.on'))); // prettier-ignore
+}
+
+/** Gate (7.4) and Compressor (7.8) screens: side chain, parameters and graph, histogram. */
+function prDyn(s, kind) {
+  const comp = kind === 'comp';
+  let type, freq, fin;
+  if (comp) {
+    // Filter type button: HPF / BPF / LPF, the dot row shows which one is active.
+    const order = S.meta.scFilterOrder, dots = order.map(() => h('i')), name = h('span'), pic = h('span.pr-scpic'); // prettier-ignore
+    type = h('button.pr-sctype', { type: 'button', onclick: () => setParam(s, 'comp.sc.type', order[(order.indexOf(valOr(s, 'comp.sc.type')) + 1) % order.length]) }, name, pic, h('div.pr-dots', {}, ...dots));
+    scope.bind(s, 'comp.sc.type', (v) => {
+      const code = v ?? pmeta(s, 'comp.sc.type').def;
+      name.textContent = fmt(s, 'comp.sc.type', code);
+      pic.replaceChildren(prIcon((S.meta.scFilters[code] ?? 'HPF').toLowerCase()));
+      dots.forEach((d, n) => d.classList.toggle('on', order[n] === code));
+    });
+    freq = tile(s, 'comp.sc.freq', '');
+    fin = h('div.inkey', {}, h('span', {}, 'Filter In'), tile(s, 'comp.sc.on', '', 'round'));
+  } else {
+    type = ni(h('div.pr-sctype', {}, h('span', {}, 'HPF'), h('span.pr-scpic', {}, prIcon('hpf')), h('div.pr-dots', {}, h('i.on'), h('i'), h('i'))));
+    freq = ni(prStatic('', '50.0Hz'));
+    fin = ni(prRound('Filter In'));
+  }
+  const side = panel('Side Chain', 'pr-sc', ni(prBox('Self Keyed', 'pr-key2')), type, freq, fin);
+  let top, right;
+  if (comp) {
+    const rms = h('button.pr-det', { type: 'button', title: 'Compressor mode', onclick: () => toggle(s, 'comp.rms') }, h('span', {}, 'RMS'), h('span', {}, 'Peak'));
+    scope.bind(s, 'comp.rms', (v) => (rms.firstChild.classList.toggle('on', v !== false), rms.lastChild.classList.toggle('on', v === false)));
+    top = [rms, tile(s, 'comp.attack', 'Attack'), tile(s, 'comp.release', 'Release')];
+    right = [h('div.inkey', {}, h('span', {}, 'Soft Knee'), tile(s, 'comp.knee', '', 'pr-blank')), tile(s, 'comp.ratio', 'Ratio'), tile(s, 'comp.thr', 'Threshold'), tile(s, 'comp.gain', 'Gain')];
+  } else {
+    top = [tile(s, 'gate.attack', 'Attack'), tile(s, 'gate.hold', 'Hold'), tile(s, 'gate.release', 'Release')];
+    right = [tile(s, 'gate.thr', 'Threshold'), tile(s, 'gate.depth', 'Depth')];
+  }
+  const main = h('div.pnl.pr-dynmain', {},
+    h('div.pr-dyncol', {},
+      h('div.pr-dyntop', {}, ...top),
+      h('div.pr-gcell', {}, prScale(PR_DB), ni(h('div.pr-meter', { title: 'Side chain input level' }, h('i'))), dynGraph(s, kind, 300, 184), prGr(s, kind), h('div.pr-grlbl', {}, h('span', {}, '0'), h('span', {}, '-30')), prLevel(s, -72), prScale(PR_DB))),
+    h('div.pr-dynright', {}, ...right)); // prettier-ignore
+  const par = comp ? h('div.pnl.pr-par', {}, tile(s, 'comp.par.on', 'Parallel Path', 'pr-parbtn'), h('div.row.pr-nowrap', {}, tile(s, 'comp.par.dry', 'Dry'), tile(s, 'comp.par.wet', 'Wet'))) : null;
+  return h('div.proc.pr-dyn', {},
+    h('div.pr-dynrow.grow', {}, side, main),
+    h('div.pr-dynrow.pr-dynbot', {}, par, h('div.pnl.pr-histop.grow', {}, prHisto(s, kind)), h('div.pnl.pr-inp', {}, inKey(s, kind + '.on')))); // prettier-ignore
+}
+
+/** Insert screen (7.5). Only the In switch is exposed by the protocol. */
+function prInsert(s) {
+  const st = S.strips[s], ip = st.kind === 'ip', stereo = st.kind === 'st'; // prettier-ignore
+  const cell = (below) => h('div.pr-icell', {}, h('small', {}, ''), h('div.row.pr-nowrap', {}, ni(prBox('Unassigned', 'pr-type')), ni(prBox('', 'pr-sock'))), h('small', {}, below));
+  const send_ = stereo ? [cell(''), cell('')] : [cell(ip ? `Ip Insert Send, ${st.index}` : '')];
+  return h('div.proc.pr-ins', {},
+    h('div.pr-dynrow.grow', {},
+      h('div.col.grow', {}, panel('Send', 'pr-isend grow', h('div.pr-icells', {}, ...send_)), panel('Return', 'pr-isend grow', h('div.pr-icells', {}, cell(ip ? `Insert RTN for Ip ${st.index}` : '')))),
+      h('div.pnl.pr-istat')),
+    h('div.pnl.pr-ibot', {},
+      h('div.pr-ibotl', {},
+        h('div.row.pr-nowrap', {}, h('span', {}, 'Operating Level:'), ni(prBox('Digital', 'pr-type'))),
+        h('div.row.pr-nowrap.pr-ibtns', {}, ni(h('button.sqb', { type: 'button' }, 'Unassign')), ni(h('button.sqb.off', { type: 'button' }, 'Apply')), ni(h('button.sqb.off', { type: 'button' }, 'Cancel')))),
+      inKey(s, 'insert.on'))); // prettier-ignore
+}
+
+/** RTA SETTINGS strip shared by the GEQ (7.6, 9.2) and PEQ (9.2) screens. Not exposed by the protocol. */
+function prRta(peq) {
+  const dial = (label, lo, hi, extra = null) => ni(h('div.pr-rdial', {}, h('span', {}, label), h('i.pr-knob'), h('div.pr-lohi', {}, h('small', {}, lo), h('small', {}, hi)), extra));
+  const sw = (...opts) => h('div.pr-sw', {}, h('i'), h('div.pr-lohi', {}, ...opts.map((t) => h('small', {}, t))));
+  return h('div.pnl.pr-rta.grow', {},
+    h('div.pr-rtah', {}, 'RTA SETTINGS'),
+    dial('Average', 'Slow', 'Fast', peq ? sw('Bar', 'Line') : null),
+    dial('Max / Peak', 'Slow', 'Fast', sw('Max', 'Off', 'Peak')),
+    h('div.col', {}, dial('Trim', 'Lo', 'Hi'), peq ? dial('Opacity', 'Lo', 'Hi') : null),
+    ni(h('button.sqb.pr-lf', { type: 'button' }, 'LF', h('br'), 'Damping')),
+    h('div.pr-rsrc', {}, h('span', {}, 'Source'), ni(prBox('Selected Channel', 'pr-type')), ni(h('button.sqb.on', { type: 'button' }, 'Follow This Device'))),
+    h('div.pr-rsrc', {}, h('span', {}, 'RTA'), ni(h('button.sqb.on', { type: 'button' }, 'On')))); // prettier-ignore
+}
+
+/** GEQ screen of mix channels (7.6): 28 bands, +/-12 dB. Drawn flat: the protocol has no GEQ parameters. */
+function prGeq(s) {
+  const band = (f) => h('div.pr-gf', {}, h('div.pr-gslot', {}, h('b')), h('span', {}, f));
+  return h('div.proc.pr-geq', {},
+    h('div.pnl.pr-geqmain.grow', {},
+      h('div.pr-geqh', {}, 'Constant-Q'),
+      h('div.pr-geqb', {},
+        prScale(['+12', '+6', '0', '-6', '-12'], 'pr-geqscale'),
+        ni(h('div.pr-gbands', {}, ...PR_GEQ.map(band))),
+        h('div.pr-mcol', {}, prLevel(s), prScale(PR_LVL)))),
+    h('div.pr-dynrow.pr-geqbot', {}, prRta(false), h('div.pnl.pr-inp', {}, ni(prRound('In'))))); // prettier-ignore
+}
+
+/** PEQ screen (7.7) with its RTA settings view (9.2). */
+function prPeq(s) {
+  const MODES = { lf: [[6, 'loshelf'], [0, 'bell'], [11, 'hpf']], hf: [[7, 'hishelf'], [0, 'bell'], [10, 'lpf']] }; // Shelf, Bell, filter
+  const modes = (b) => {
+    const k = `peq.${b}.shape`;
+    if (!MODES[b] || !has(s, k)) return null;
+    const btns = MODES[b].map(([code, icon]) => [code, h('button.pr-shape', { type: 'button', title: S.meta.peqShapes[code] ?? '', onclick: (e) => (e.stopPropagation(), setUi('band', b), setParam(s, k, code)) }, prIcon(icon))]);
+    scope.bind(s, k, (v) => btns.forEach(([code, el]) => el.classList.toggle('on', (v ?? pmeta(s, k).def) === code)));
+    return h('div.pr-shapes', {}, ...btns.map(([, el]) => el));
+  };
+  const band = (b) => {
+    const width = prRetext(tile(s, `peq.${b}.width`, ''), s, `peq.${b}.width`, (v) => S.meta.peqWidths[v]?.[0] ?? '?');
+    const el = h('div.band.pr-band' + (b === ui.band ? '.active' : ''), { onclick: () => setUi('band', b) }, h('h4', {}, b.toUpperCase()),
+      h('div.pr-bandb', {}, b === 'lf' ? modes(b) : null, h('div.pr-btiles', {}, width, tile(s, `peq.${b}.freq`, ''), tile(s, `peq.${b}.gain`, '')), b === 'hf' ? modes(b) : null)); // prettier-ignore
+    el.style.setProperty('--bc', BAND_COLORS[b]);
+    return el;
+  };
+  scope.on('ui:band', () => tab.processing === 'peq' && ui.page === 'processing' && render());
+  const flip = () => ((tab.prRta = !tab.prRta), render());
+  return h('div.proc.pr-peq', {},
+    h('div.pr-dynrow', {}, freqGraph(s, 606, 166, { top: 15, bottom: -15, dbs: [12, 6, 0, -6, -12], bands: true }), h('div.pr-mcol', {}, prLevel(s), prScale(PR_LVL))),
+    h('div.pr-dynrow.grow', {},
+      tab.prRta ? prRta(true) : h('div.bands', {}, ...['lf', 'lm', 'hm', 'hf'].map(band)),
+      h('div.pr-peqr', {}, h('button.sqb.pr-rtabtn', { type: 'button', title: tab.prRta ? 'Return to the PEQ settings' : 'RTA settings', onclick: flip }, tab.prRta ? 'PEQ' : 'RTA'), inKey(s, 'peq.on')))); // prettier-ignore
+}
+
+/** Channel overview column: name, source and gain, then one block per processing stage in signal
+ *  order (chapter 7). onPick gets 'name', 'sel' or a block id. */
+function chanCol(s, active, onPick) {
+  const pick = (id) => (e) => (e.stopPropagation(), onPick(id));
+  const st = S.strips[s], kind = st.kind; // prettier-ignore
+  const blk = (id, onKey, ...kids) => {
+    const el = h('div.cblk.pr-blk' + (active === id ? '.active' : ''), { onclick: pick(id) }, ...kids);
+    if (onKey && has(s, onKey)) scope.bind(s, onKey, (v) => el.classList.toggle('in', !!v));
+    return el;
+  };
+  const gap = () => h('div.pr-gap');
+  const kids = [h('div.cname', { style: tint(s), title: 'Touch to rename and change colour', onclick: pick('name') }, S.names[s] ?? s)];
+  if (kind === 'dca') {
+    // DCA: list of up to 28 members, then '...' (chapter 7).
+    const bit = 1 << (st.index - 1);
+    const members = Object.keys(S.groups).filter((id) => S.groups[id]?.[0] & bit && S.strips[id]);
+    kids.push(h('div.pr-members', {}, ...members.slice(0, 28).map((id) => h('span', {}, S.names[id] ?? id)), members.length > 28 ? h('span', {}, '...') : null));
+  } else if (prIsIn(s)) {
+    const knob = h('i.cknob');
+    scope.bind(s, 'gain', (v) => (knob.style.transform = `rotate(${toPos(pmeta(s, 'gain'), v ?? 0) * 270 - 135}deg)`));
+    const v48 = h('em.pr-48', {}, '48V');
+    scope.bind(s, 'phantom', (v) => v48.classList.toggle('on', !!v));
+    kids.push(h('div.cpre' + (active === 'preamp' ? '.active' : ''), { onclick: pick('preamp') }, h('small', {}, sourceOf(s) || 'Unassigned'),
+      h('div', {}, knob, live(s, 'gain', (v) => (v === null ? '--' : Math.round(v))), h('small', {}, 'dB'), prLevel(s)), v48)); // prettier-ignore
+    kids.push(blk('hpf', 'hpf.on', h('span', {}, 'HPF'), live(s, 'hpf.freq', (v) => fmt(s, 'hpf.freq', v).replace(' ', ''))));
+    kids.push(blk('gate', 'gate.on', h('div.pr-trow', {}, prThumb(s, 'gate'), prGr(s, 'gate'))));
+  } else if (prIsMix(s)) {
+    kids.push(h('div.cpre.pr-ext' + (active === 'preamp' ? '.active' : ''), { onclick: pick('preamp') }, h('small', {}, 'Mix Ext In'), ni(h('small', {}, 'Unassigned'))), gap(), gap());
+  } else if (kind === 'fxr') kids.push(h('div.cpre.pr-ext'), gap(), gap(), gap());
+  if (prIsIn(s) || prIsMix(s)) {
+    const led = h('i.pr-led');
+    scope.bind(s, 'insert.on', (v) => led.classList.toggle('on', !!v));
+    kids.push(blk('insert', 'insert.on', h('div.pr-trow', {}, 'Insert', led)));
+  }
+  if (prIsMix(s)) kids.push(blk('geq', null, h('span', {}, 'GEQ'), h('i.pr-geqicon')));
+  if (prIsIn(s) || prIsMix(s) || kind === 'fxr') kids.push(blk('peq', 'peq.on', h('span', {}, 'PEQ'), h('i.eqicon')));
+  if (prIsIn(s) || prIsMix(s)) {
+    kids.push(blk('comp', 'comp.on', h('div.pr-trow', {}, h('div.pr-cthumb', {}, prThumb(s, 'comp'), live(s, 'comp.rms', (v) => (v === false ? 'Peak' : 'RMS'))), prGr(s, 'comp'))));
+  }
+  if (['ip', 'st', 'fxr'].includes(kind) && has(s, 'pan')) {
+    const dot = h('i');
+    scope.bind(s, 'pan', (v) => (dot.style.left = ((v ?? 0) + 100) / 2 + '%'));
+    kids.push(h('div.cpan', {}, h('span', {}, kind === 'ip' ? 'Pan' : 'Bal'), h('div.panarc', {}, dot), h('small', {}, 'MainLR')));
+  }
+  return h('div.chancol.pr-col' + (active === 'sel' ? '.pr-sel' : ''), { onclick: pick('sel') }, ...kids);
+}
+
+/** Processing blocks of a channel in signal order. Inputs: 7.1-7.8. Mix channels (Group, Aux, Main,
+ *  Matrix): Mix Ext In preamp, Insert, GEQ, PEQ, Compressor. FX returns: PEQ only (spec sheet).
+ *  FX sends, DCAs and mute groups have no processing. */
 function procBlocks(s) {
-  return [['preamp', ['gain', 'trim', 'delay.time']], ['hpf', ['hpf.on']], ['gate', ['gate.on']], ['insert', ['insert.on']], ['peq', ['peq.on']], ['comp', ['comp.on']]]
-    .filter(([, keys]) => keys.some((k) => has(s, k))).map(([id]) => id); // prettier-ignore
+  BLOCKS.geq ??= 'GEQ';
+  if (prIsIn(s)) return ['preamp', 'hpf', 'gate', 'insert', 'peq', 'comp'];
+  if (prIsMix(s)) return ['preamp', 'insert', 'geq', 'peq', 'comp'];
+  return S.strips[s]?.kind === 'fxr' ? ['peq'] : [];
 }
 
 function pageProcessing() {
   const s = ui.sel;
   const blocks = procBlocks(s);
-  if (tab.procView === 'bank' || !blocks.length) {
-    // The eight strips of the current layer around the selected one, as on the desk's bank view.
+  const bankView = tab.procView === 'bank' || !blocks.length;
+  if (!bankView && !blocks.includes(tab.processing)) tab.processing = blocks[0];
+  const view = bankView ? 'bank' : tab.processing;
+  const lib = prLibFor(s, view);
+  // The Library key (surface) opens the library of the screen in view: fire('library') toggles it.
+  scope.on('library', () => ((tab.prPop = tab.prPop === 'lib' ? null : lib ? 'lib' : null), render()));
+  if (tab.prPop === 'lib' && !lib) tab.prPop = null;
+  if (tab.prPop === 'src' && (view !== 'preamp' || !prIsIn(s))) tab.prPop = null;
+  const pop = tab.prPop === 'lib' ? prLibPop(lib) : tab.prPop === 'name' ? prNamePop(s) : tab.prPop === 'src' ? prSrcPop(s) : null;
+  const libKey = lib ? h('button.pr-libkey', { type: 'button', title: 'Library', onclick: () => ((tab.prPop = 'lib'), render()) }, 'Library') : null;
+  const select = (id) => (ui.sel === id ? render() : setUi('sel', id));
+  if (bankView) {
+    // Bank view: every strip of the current layer, eight in view, drag left / right for the rest.
     const layer = layers()[ui.layer] ?? [];
-    const at = Math.max(0, layer.indexOf(s));
-    const ids = layer.slice(at < 8 ? 0 : 8, at < 8 ? 8 : 16);
-    return [h('div.bank', {}, ...ids.map((id) => (id && S.strips[id]
-      ? chanCol(id, id === s ? 'sel' : '', (blkId) => { if (blkId !== 'bank') { tab.processing = blkId; tab.procView = 'single'; } ui.sel === id ? render() : setUi('sel', id); })
-      : h('div.chancol.empty'))))]; // prettier-ignore
+    const bank = h('div.bank.pr-bank', { onscroll: () => (tab.prBankX = bank.scrollLeft) }, ...layer.map((id) => (id && S.strips[id]
+      ? chanCol(id, id === s ? 'sel' : '', (what) => {
+        if (what === 'name') tab.prPop = 'name';
+        else if (what !== 'sel' && procBlocks(id).includes(what)) { tab.processing = what; tab.procView = 'single'; }
+        select(id);
+      })
+      : h('div.chancol.empty')))); // prettier-ignore
+    const at = layer.indexOf(s), key = ui.layer + '|' + s; // prettier-ignore
+    requestAnimationFrame(() => {
+      // Keep the scroll position, but bring a newly selected strip into view.
+      const col = bank.children[at];
+      let x = tab.prBankX ?? 0;
+      if (col && tab.prBankKey !== key && (col.offsetLeft < x || col.offsetLeft + col.offsetWidth > x + bank.clientWidth)) x = at < 8 ? 0 : bank.scrollWidth;
+      tab.prBankKey = key;
+      bank.scrollLeft = x;
+    });
+    return [h('div.single.pr-root', {}, bank, libKey, pop)];
   }
-  if (!blocks.includes(tab.processing)) tab.processing = blocks[0];
-  const col = chanCol(s, tab.processing, (id) => { id === 'bank' ? (tab.procView = 'bank') : (tab.processing = id); render(); }); // prettier-ignore
-  let main;
-  switch (tab.processing) {
-    case 'preamp':
-      main = h('div.proc.pre', {},
-        h('div.col', {},
-          has(s, 'gain') ? panel('Source Select', '', h('div.row', {}, h('div.vbtn', {}, sourceOf(s).replace(/ \d+$/, '') || 'Unassigned'), h('div.vbtn', {}, sourceOf(s).match(/\d+$/)?.[0] ?? '-'))) : null,
-          has(s, 'gain') ? panel('Socket Preamp', '', h('div.row', {}, tile(s, 'phantom', '48V', 'red'), tile(s, 'pad', 'Pad'), tile(s, 'gain', 'Gain'))) : null,
-          h('div.row.top', {}, has(s, 'delay.time') ? panel('Delay', '', tile(s, 'delay.time', ''), inKey(s, 'delay.on')) : null,
-            has(s, 'trim') ? panel('Trim', '', tile(s, 'polarity', 'Polarity'), tile(s, 'trim', 'Trim')) : null)),
-        panel('Name / Colour', 'grow', ...nameEditor(s), has(s, 'gain') ? note('Gain and 48V act on the socket this channel is patched to, local or stage box.') : null)); // prettier-ignore
-      break;
-    case 'hpf':
-      main = h('div.proc', {}, freqGraph(s, 630, 210, { top: 3, bottom: -24, dbs: [0, -6, -12, -20] }),
-        h('div.row.ctl', {}, panel('Freq', '', tile(s, 'hpf.freq', '')), panel('Slope', '', tile(s, 'hpf.slope', '', 'wide')), h('span.grow'), inKey(s, 'hpf.on')));
-      break;
-    case 'gate':
-      main = h('div.proc.dyn', {}, dynGraph(s, 'gate'),
-        h('div.col', {}, h('div.row', {}, tile(s, 'gate.attack', 'Attack'), tile(s, 'gate.hold', 'Hold'), tile(s, 'gate.release', 'Release')),
-          h('div.row', {}, tile(s, 'gate.thr', 'Threshold'), tile(s, 'gate.depth', 'Depth')), inKey(s, 'gate.on')));
-      break;
-    case 'insert':
-      main = h('div.proc', {}, panel('Insert', '', inKey(s, 'insert.on'), note('The insert only passes audio when its send and return are patched on the desk.')));
-      break;
-    case 'peq': {
-      const band = (b) => h('div.band' + (b === ui.band ? '.active' : ''), { style: { '--bc': BAND_COLORS[b] }, onclick: () => setUi('band', b) }, h('h4', {}, b.toUpperCase()),
-        tile(s, `peq.${b}.width`, ''), tile(s, `peq.${b}.freq`, ''), tile(s, `peq.${b}.gain`, ''), cycleBtn(s, `peq.${b}.shape`, S.meta.peqShapeOrder[b] ?? [0])); // prettier-ignore
-      main = h('div.proc', {}, freqGraph(s, 630, 176, { top: 15, bottom: -15, dbs: [12, 6, 0, -6, -12], bands: true }),
-        h('div.row.ctl', {}, h('div.bands', {}, ...['lf', 'lm', 'hm', 'hf'].map(band)), inKey(s, 'peq.on')));
-      scope.on('ui:band', () => tab.processing === 'peq' && ui.page === 'processing' && render());
-      break;
-    }
-    case 'comp':
-      // Same grouping as the desk's Compressor screen: side chain and parallel path on the left,
-      // curve in the middle, detector / timing / ratio / threshold / gain on the right.
-      main = h('div.proc.dyn', {},
-        h('div.col.sc', {},
-          panel('Side Chain', '', cycleBtn(s, 'comp.sc.type', S.meta.scFilterOrder), tile(s, 'comp.sc.freq', ''), tile(s, 'comp.sc.on', 'Filter In')),
-          panel('Parallel Path', '', tile(s, 'comp.par.on', 'On'), h('div.row', {}, tile(s, 'comp.par.dry', 'Dry'), tile(s, 'comp.par.wet', 'Wet')))),
-        dynGraph(s, 'comp'),
-        h('div.col', {},
-          h('div.row', {}, flipBtn(s, 'comp.rms', 'RMS', 'Peak'), tile(s, 'comp.knee', 'Soft Knee')),
-          h('div.row', {}, tile(s, 'comp.attack', 'Attack'), tile(s, 'comp.release', 'Release')),
-          h('div.row', {}, tile(s, 'comp.ratio', 'Ratio'), tile(s, 'comp.thr', 'Threshold')),
-          h('div.row', {}, tile(s, 'comp.gain', 'Gain'), inKey(s, 'comp.on')))); // prettier-ignore
-      break;
-  }
-  return [h('div.single', {}, col, main)];
-}
-
-function pageRouting() {
-  const s = ui.sel;
-  const head = (id, text) => h('div.rhead' + (ui.mix === id ? '.active' : ''), { title: 'Sends on faders for this mix', onclick: () => setUi('mix', id) }, text);
-  const cols = [h('div.rcol', {}, head('lr', 'MainLR'), tile(s, 'lron', 'On'), tile(s, 'mute', 'Mute'), tile(s, 'pan', 'Pan'), tile(s, 'level', 'Level'))];
-  if (has(s, 'send.1')) {
-    for (let n = 1; n <= 12; n++) cols.push(h('div.rcol', {}, head('mix' + n, S.names['mix' + n] ?? 'Aux' + n), tile(s, 'sendon.' + n, 'On'), tile(s, 'send.' + n, 'Level')));
-    for (let n = 1; n <= 4; n++) if (has(s, 'fxsend.' + n)) cols.push(h('div.rcol', {}, head('fx' + n, S.names['fxs' + n] ?? 'FX' + n), tile(s, 'fxsendon.' + n, 'On'), tile(s, 'fxsend.' + n, 'Level')));
-  }
-  scope.on('ui:mix', () => ui.page === 'routing' && render());
-  const grp = (title, kids) => h('div.rgrp', {}, h('div.pnl-h', {}, title), h('div.rgrid', {}, ...kids));
-  const left = h('div.chancol.rleft', {}, h('div.cname', { style: tint(s) }, S.names[s] ?? s),
-    grp('Mute Groups', Array.from({ length: 8 }, (_, i) => tile(`mg${i + 1}`, 'on', String(i + 1), 'mini'))),
-    grp('DCA Mutes', Array.from({ length: 8 }, (_, i) => tile(`dca${i + 1}`, 'mute', String(i + 1), 'mini'))));
-  const dcas = h('div.dcarow', {}, ...Array.from({ length: 8 }, (_, i) => tile(`dca${i + 1}`, 'level', S.names[`dca${i + 1}`] ?? `DCA${i + 1}`)));
-  return [h('div.single', {}, left, h('div.col.grow', {}, h('div.rcols', {}, ...cols), panel('DCA Levels', '', dcas)))];
-}
-
-function pageMeters() {
-  const ids = (p, a, b) => Array.from({ length: b - a + 1 }, (_, i) => p + (a + i));
-  const SETS = { in1: [ids('ip', 1, 16), ids('ip', 17, 32)], in2: [ids('ip', 33, 48)], mix: [[...ids('mix', 1, 12), 'lr'], [...ids('fxs', 1, 4), ...ids('fxr', 1, 4)]] };
-  const bars = [];
-  const bar = (id) => {
-    const fill = h('i');
-    const el = h('div.mcol', {}, h('div.mtrack', {}, fill), h('span', {}, S.names[id] ?? id));
-    bars.push([id, fill]);
-    return el;
-  };
-  const scale = () => h('div.mscale', {}, ...['Pk', '+10', '0', '-10', '-20', '-30', '-40'].map((t) => h('span', {}, t)));
-  scope.on('meters', () => {
-    for (const [id, fill] of bars) {
-      const db = S.meters.v[id];
-      fill.style.height = (db === undefined ? 0 : Math.max(0, Math.min(1, (db + 40) / 58)) * 100) + '%';
-    }
+  const col = chanCol(s, tab.processing, (what) => {
+    if (what === 'name') tab.prPop = 'name';
+    else if (what === tab.processing) tab.procView = 'bank'; // touching the active block returns to the bank view
+    else if (blocks.includes(what)) tab.processing = what;
+    render();
   });
-  return [h('div.single', {}, sideTabs('meters', [['in1', 'Input Meters 1-32'], ['in2', 'Input Meters 33-48'], ['mix', 'Mix / FX Meters']]),
-    h('div.col.grow', {}, ...SETS[tab.meters].map((row) => h('div.mrow', {}, scale(), ...row.map(bar), scale())),
-      S.conn.meters ? null : note('No meter data is arriving from the desk. A firewall on this computer may be blocking it (UDP from the desk).')))]; // prettier-ignore
+  if (tab.processing !== 'peq') tab.prRta = false;
+  const main = { preamp: prPreamp, hpf: prFilter, gate: (x) => prDyn(x, 'gate'), insert: prInsert, geq: prGeq, peq: prPeq, comp: (x) => prDyn(x, 'comp') }[tab.processing](s);
+  return [h('div.single.pr-root', {}, col, main, libKey, pop)];
 }
 
-function pageFx() {
-  const n = tab.fx, snd = 'fxs' + n, rtn = 'fxr' + n; // prettier-ignore
-  const strip = (id) => panel(S.names[id] ?? id, 'fxstrip', h('div.row', {}, tile(id, 'pafl', 'PAFL'), tile(id, 'mute', 'Mute'), tile(id, 'level', 'Level')));
-  return [h('div.single', {}, sideTabs('fx', [1, 2, 3, 4].map((i) => [i, `FX ${i}`])),
-    h('div.col.grow', {}, h('div.fxunit', {}, h('div.pnl-h', {}, `FX Unit ${n}`), h('p', {}, 'FX engine type and parameters are not available over this protocol. Use the console for those; the send and return below are live.')),
-      h('div.row.top', {}, strip(snd), panel('FX Unit Output', '', tile(rtn, 'peq.on', 'PEQ')), strip(rtn))))]; // prettier-ignore
-}
 
-function pageScenes() {
-  const list = h('div.scenelist');
-  const nameIn = h('input.scname', { maxlength: 16, placeholder: 'Scene name' });
-  const paint = () => {
-    list.replaceChildren(...S.scenes.map((name, i) => {
-      const n = i + 1;
-      const cls = (name !== null ? '.stored' : '') + (n === tab.sceneSel ? '.sel' : '') + (n === S.sceneCurrent ? '.cur' : '');
-      return h('div.scene' + cls, { onclick: () => { tab.sceneSel = n; nameIn.value = S.scenes[i] ?? ''; send({ t: 'scene', op: 'select', n }); paint(); } },
-        h('span', {}, `${n}) ${name ?? ''}`), name !== null ? h('em', {}, n === S.sceneCurrent ? 'CURRENT' : '\u2713') : null);
-    })); // prettier-ignore
-  };
-  scope.on('scenes', () => {
-    if (S.sceneSelected && S.sceneSelected !== tab.sceneSel) tab.sceneSel = S.sceneSelected;
-    paint();
-  });
-  paint();
-  nameIn.value = S.scenes[tab.sceneSel - 1] ?? '';
-  requestAnimationFrame(() => list.querySelector('.sel')?.scrollIntoView({ block: 'center' }));
-  const n = () => tab.sceneSel;
-  const stored = () => S.scenes[n() - 1] !== null && S.scenes[n() - 1] !== undefined;
-  return [h('div.single', {}, h('div.sidetabs', {}, h('button.stab.active', { type: 'button' }, 'Scene Manager')), list,
-    h('div.col.grow', {}, h('div.row', {}, nameIn, btn('Rename', () => send({ t: 'scene', op: 'rename', n: n(), name: nameIn.value }))),
-      panel('Recall', '', btn('Go \u25B6', () => (stored() ? send({ t: 'scene', op: 'recall', n: n() }) : fire('toast', `Scene ${n()} is empty`)), 'go big')),
-      panel('Modify', '', h('div.row', {}, btn('Store', () => (!stored() || confirm(`Overwrite scene ${n()} "${S.scenes[n() - 1]}"?`)) && send({ t: 'scene', op: 'store', n: n() }), 'big'),
-        btn('Delete', () => stored() && confirm(`Delete scene ${n()} "${S.scenes[n() - 1]}"?`) && send({ t: 'scene', op: 'delete', n: n() }), 'danger big')))))]; // prettier-ignore
-}
+
+
 
 function stripSelect(value, onchange, { empty = true, kinds = null } = {}) {
   const sel = h('select', { onchange: (e) => onchange(e.target.value || null) });
   if (empty) sel.append(h('option', { value: '' }, '-'));
   for (const st of S.meta.strips) {
-    if (st.kind === 'mg' || (kinds && !kinds.includes(st.kind))) continue;
+    if (st.kind === 'mg' || st.kind === 'sys' || (kinds && !kinds.includes(st.kind))) continue;
     sel.append(h('option', { value: st.id, selected: st.id === value }, `${st.label}${S.names[st.id] && S.names[st.id] !== st.label ? ' ' + S.names[st.id] : ''}`));
   }
   return sel;
 }
 
-function pageSetup() {
-  const TABS = [['connection', 'Connection'], ['strips', 'Strip Assign'], ['soft', 'Soft Keys'], ['talkback', 'Talkback']]; // prettier-ignore
-  const tabs = sideTabs('setup', TABS);
-  let content = [];
-  if (tab.setup === 'connection') {
-    const host = h('input', { value: S.conn.host || '', placeholder: 'desk IP, e.g. 192.168.1.50', size: 22 });
-    const found = h('span');
-    const status = h('div.status');
-    const paint = () => {
-      const c = S.conn;
-      status.className = 'status ' + c.status;
-      status.textContent = `${c.mode === 'dummy' ? 'Dummy desk' : c.mode === 'desk' ? `Desk ${c.host}` : 'Not connected'}: ${c.status}${c.fw ? `, firmware ${c.fw}` : ''}${c.error ? ` (${c.error})` : ''}`;
-    };
-    scope.on('conn', paint);
-    paint();
-    scope.on('found', (hosts) => {
-      found.replaceChildren(...(hosts.length ? hosts.map((ip) => btn(ip, () => (host.value = ip))) : ['no desk answered']));
-    });
-    content = [status,
-      h('div.row', {}, btn('Dummy desk (practice)', () => send({ t: 'target', mode: 'dummy' }), 'go')),
-      h('div.row', {}, host, btn('Connect to desk', () => host.value.trim() && send({ t: 'target', mode: 'desk', host: host.value.trim() }), 'go'), btn('Find', () => (found.textContent = 'searching...', send({ t: 'discover' }))), found),
-      h('div.row', {}, btn('Disconnect', () => send({ t: 'target', mode: 'off' }))),
-      note(`SQ5 app version ${S.version || 'unknown'}`),
-      note('Desk link: TCP 51326 (MixPad protocol), discovery by UDP broadcast "SQ Find" on 51320. The desk does not ask for a password on this port. Every change made here is applied to the live desk immediately.')]; // prettier-ignore
-  } else if (tab.setup === 'strips') {
-    const cell = (id) => h('span.acell', { style: id && S.strips[id] ? tint(id) : {}, title: id ?? '' }, !id ? '' : S.strips[id] ? S.names[id] ?? id : '?');
-    const grid = h('div.assign', {}, ...layers().map((layer, li) => h('div.assign-row', {}, h('b', {}, 'ABCDEF'[li]), ...layer.map(cell))));
-    scope.on('cfg', () => tab.setup === 'strips' && ui.page === 'setup' && render());
-    content = [grid, note(S.layers
-      ? 'Read live from the desk (Setup > Surface > Strip Assign on the console). Change it there and this follows. "?" marks a strip type this app does not know yet (e.g. MIDI strips).'
-      : 'Not read from the desk yet: showing a placeholder layout.')]; // prettier-ignore
-  } else if (tab.setup === 'soft') {
-    const DESC = { none: () => 'Unassigned', mg: (k) => `Mute Group ${k.n}`, tap: () => 'Global Tap Tempo (shown only: not controllable from here)', unknown: (k) => `Not decoded yet (function code ${k.code}, option ${k.n})` };
-    scope.on('cfg', () => tab.setup === 'soft' && ui.page === 'setup' && render());
-    content = [...softkeys().map((k, i) => h('div.row', {}, h('b', {}, `Soft ${i + 1}`), h('span', {}, (DESC[k.type] ?? DESC.unknown)(k)))),
-      note(S.softkeys
-        ? 'Read live from the desk (Setup > Surface > Surface Controls on the console). Only Mute Group and Global Tap Tempo are decoded so far; anything else shows its raw code.'
-        : 'Not read from the desk yet: showing the factory layout.')]; // prettier-ignore
-  } else {
-    const tb = (S.cfg.talkback ??= {});
-    const set = (k, v) => (send({ t: 'tb', k, v }), saveCfg({ talkback: { ...tb, [k]: v } }), render());
-    const flag = (k, label) => h('button.sqb' + (tb[k] ? '.on' : ''), { type: 'button', onclick: () => set(k, !tb[k]) }, label);
-    const source = h('select', { onchange: (e) => set('source', +e.target.value) }, h('option', { value: 0, selected: !tb.source }, 'Talk socket'),
-      ...Array.from({ length: 16 }, (_, i) => h('option', { value: i + 1, selected: tb.source === i + 1 }, `Input ${i + 1}`))); // prettier-ignore
-    const gain = h('input', { type: 'number', min: -20, max: 40, value: tb.gain ?? 0, onchange: (e) => set('gain', +e.target.value) });
-    const talkTile = h('button.sqb' + (S.talk ? '.on' : ''), { type: 'button', onclick: () => send({ t: 'talk', v: !S.talk }) }, 'Talk');
-    scope.on('talk', render);
-    content = [h('div.tiles', {}, talkTile, flag('phantom', '48V'), flag('pad', 'Pad'), flag('hpf', 'HPF'), flag('momentary', 'Momentary')),
-      h('div.row', {}, h('span', {}, 'Source'), source, h('span', {}, 'Gain dB'), gain),
-      h('h4', {}, 'Talk to'), h('div.tiles', {}, flag('to.lr', 'LR'), ...Array.from({ length: 8 }, (_, i) => flag(`to.aux${i + 1}`, `Aux ${i + 1}`)), ...Array.from({ length: 4 }, (_, i) => flag(`to.grp${i + 1}`, `Grp ${i + 1}`)), ...Array.from({ length: 6 }, (_, i) => flag(`to.mtx${i + 1}`, `Mtx ${i + 1}`))),
-      note('Talkback settings are send-only: the desk does not report them, so the states shown are what this app last sent.')]; // prettier-ignore
-  }
-  return [h('div.single', {}, tabs, h('div.col.grow.scroll', {}, ...content))];
-}
 
-let monOn = false;
-function pageUtility() {
-  const log = h('pre.monitor');
-  const add = (lines, replace) => {
-    if (replace) log.textContent = '';
-    log.append(lines.join('\n') + '\n');
-    if (log.textContent.length > 60000) log.textContent = log.textContent.slice(-40000);
-    log.scrollTop = log.scrollHeight;
-  };
-  scope.on('mon', add);
-  const hex = h('input', { size: 30, placeholder: 'f7 07 07 0c 00 00 01 00' });
-  const enable = h('input', { type: 'checkbox', checked: monOn, onchange: (e) => ((monOn = e.target.checked), send({ t: 'mon', on: monOn })) });
-  if (monOn) send({ t: 'mon', on: true });
-  return [h('h4', {}, 'Protocol monitor (app diagnostics)'),
-    h('div.row', {}, h('label', {}, enable, ' capture frames'), hex, btn('Send raw', () => confirm('Send these raw bytes to the desk?') && send({ t: 'raw', hex: hex.value }), 'danger')),
-    log, note('TX = sent by this app. RX = DSP frames from the desk; "(unmapped)" marks frames outside the parameter table, which is how new functions get found. Shows, libraries, firmware, SQ-Drive and AMM are not in the protocol map.')]; // prettier-ignore
-}
 
-function pageIo() {
-  const st = { src: 'local', socket: 1, ch: ui.sel.startsWith('ip') ? ui.sel : 'ip1', out: 'lr', dest: 'local', osock: 1 };
-  const pick = (obj, key, opts) => h('select', { onchange: (e) => (obj[key] = e.target.value) }, ...Object.entries(opts).map(([v, l]) => h('option', { value: v, selected: v === obj[key] }, l)));
-  const num = (obj, key) => h('input', { type: 'number', min: 1, max: 128, value: obj[key], onchange: (e) => (obj[key] = Math.max(1, +e.target.value || 1)) });
-  scope.on('patch', () => ui.page === 'io' && render());
-  const P = S.patch;
-  const srcName = (o) => (o.s ? (S.names[o.s] ?? o.s) + (o.lr ? ' ' + o.lr : '') : o.txt);
-  let content;
-  if (!P && tab.io !== 'send') content = [note('Patch not read from the desk yet.')];
-  else if (tab.io === 'outputs') {
-    // Crosspoint grid as on the desk: mix outputs down the side, local output sockets across.
-    const SOCKETS = [...Array.from({ length: 12 }, (_, i) => String(i + 1)), 'A', 'B'];
-    const local = P.out.filter((o) => o.i < SOCKETS.length && o.s);
-    const rows = [];
-    for (const id of [...Array.from({ length: 12 }, (_, i) => 'mix' + (i + 1)), 'lr', 'mtx1', 'mtx2', 'mtx3']) {
-      const stereo = P.out.some((o) => o.s === id && o.lr);
-      for (const lr of stereo ? ['L', 'R'] : ['']) rows.push([id, lr]);
-    }
-    content = [h('div.xgrid', { style: { gridTemplateColumns: `92px repeat(${SOCKETS.length}, 1fr)` } }, h('b.xh', {}, 'Local'), ...SOCKETS.map((t) => h('b.xh', {}, t)),
-      ...rows.flatMap(([id, lr]) => [h('b.xr', {}, `${S.names[id] ?? id}${lr ? ' ' + lr : ''}`), ...SOCKETS.map((_, i) => h('i' + (local.some((o) => o.i === i && o.s === id && o.lr === lr) ? '.on' : '')))])),
-      note('Read live from the desk. Sockets A and B are assumed to follow output 12. To change a patch use the Send Patch tab or the console.')]; // prettier-ignore
-  } else if (tab.io === 'inputs') {
-    content = [h('div.patch', {}, ...Object.entries(P.in).map(([id, src]) => h('span.pcell', { title: id, style: tint(id) }, h('b', {}, S.names[id] ?? id), h('i', {}, src)))), note('Input source of each channel, read live from the desk.')];
-  } else if (tab.io === 'other') {
-    content = [h('div.patch', {}, ...P.out.filter((o) => o.i >= 14).map((o) => h('span.pcell', {}, h('b', {}, `Slot ${o.i + 1}`), h('i', {}, srcName(o))))),
-      note('The rest of the desk\'s output patch table (SLink, USB, ME, direct outputs, tie lines). Which slot is which socket is not mapped yet.')];
-  } else {
-    content = [h('h4', {}, 'Input patch'),
-      h('div.row', {}, pick(st, 'src', { local: 'Local', slink: 'SLink', usb: 'USB', ioport: 'I/O Port' }), h('span', {}, 'socket'), num(st, 'socket'), h('span', {}, 'to'), stripSelect(st.ch, (v) => (st.ch = v), { empty: false, kinds: ['ip', 'st'] }),
-        btn('Patch', () => confirm(`Patch ${st.src} socket ${st.socket} to ${S.names[st.ch]}?`) && (send({ t: 'patchIn', src: st.src, socket: st.socket, s: st.ch }), fire('toast', 'Input patch sent')), 'danger')),
-      h('h4', {}, 'Output patch'),
-      h('div.row', {}, stripSelect(st.out, (v) => (st.out = v), { empty: false, kinds: ['mix', 'lr'] }), h('span', {}, 'to'), pick(st, 'dest', { local: 'Local', me: 'ME', slink: 'SLink', usb: 'USB', ioport: 'I/O Port' }), h('span', {}, 'socket'), num(st, 'osock'),
-        btn('Patch', () => confirm(`Patch ${S.names[st.out]} to ${st.dest} socket ${st.osock}?`) && (send({ t: 'patchOut', s: st.out, dest: st.dest, socket: st.osock }), fire('toast', 'Output patch sent')), 'danger')),
-      note('Input patching is hardware-confirmed upstream; output patching is from captures only. The other tabs update from the desk within about a second.')]; // prettier-ignore
-  }
-  return [h('div.single', {}, sideTabs('io', [['inputs', 'Inputs'], ['outputs', 'Outputs'], ['other', 'Other Slots'], ['send', 'Send Patch']]), h('div.col.grow.scroll', {}, ...content))];
-}
 
 const PAGES = { processing: pageProcessing, routing: pageRouting, meters: pageMeters, fx: pageFx, scenes: pageScenes, setup: pageSetup, utility: pageUtility, io: pageIo };
 
@@ -548,7 +787,9 @@ export function buildScreen(host) {
     const chan = ui.page === 'processing' || ui.page === 'routing';
     two(tSel, chan ? KIND_LABEL[S.strips[ui.sel]?.kind] ?? '' : '', chan ? S.names[ui.sel] ?? ui.sel : '');
     Object.assign(tSel.style, chan ? tint(ui.sel) : { background: '#e9e4cb', color: '#333' });
-    tPage.textContent = single ? BLOCKS[tab.processing] : TITLES[ui.page];
+    // Sub-page name, as the desk shows it.
+    const SUB = { routing: routingTitle, meters: metersTitle, utility: utilityTitle, io: ioTitle };
+    tPage.textContent = single ? BLOCKS[tab.processing] : SUB[ui.page]?.() || TITLES[ui.page];
     const cur = S.sceneCurrent, nxt = S.sceneSelected; // prettier-ignore
     two(tCur, 'Current:', cur ? S.scenes[cur - 1] ?? `Scene ${cur}` : 'No Scene');
     two(tNext, 'Next:', nxt ? S.scenes[nxt - 1] ?? `Scene ${nxt}` : '--');
@@ -566,6 +807,13 @@ export function buildScreen(host) {
   on('ui:layer', () => ui.page === 'processing' && tab.procView === 'bank' && render());
   on('cfg', () => ui.page === 'processing' && tab.procView === 'bank' && render());
   on('conn', () => ui.page === 'meters' && render());
+  // Surface keys: Library opens the library of the page in view; a screen key pressed again goes
+  // back to that page's top level (bank view), as on the desk.
+  on('library', () => ui.page === 'fx' && openFxLibrary());
+  on('pagehome', (id) => {
+    if (id === 'routing') routingHome();
+    else if (id === 'processing' && tab.procView !== 'bank') ((tab.procView = 'bank'), render());
+  });
   let timer = 0;
   on('toast', (text) => {
     toastEl.textContent = text;
@@ -583,3 +831,7 @@ export function buildScreen(host) {
   });
 }
 export { online };
+
+// Shared with the per-screen page modules (pages_*.js). `scope` is replaced on every render: always
+// read it through this live binding, never cache it.
+export { scope, tab, render, note, ni, btn, ink, tint, panel, sideTabs, topTabs, live, tile, tiles, cycleBtn, flipBtn, inKey, stripSelect, nameEditor, sourceOf, KIND_LABEL };

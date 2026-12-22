@@ -45,10 +45,10 @@ The desk does not ask for a password on 51326, so none is sent.
 - **Copy / Paste / Reset**: click to arm (lights yellow), then press an **In** key (one block) or a
   **Sel** key (whole channel: HPF, gate, PEQ, comp, delay, trim, polarity).
 - **Screen tiles**: click a value to give it to the touchscreen rotary (turns yellow), or drag it.
-- **Setup**: Connection, Strip Assign (layers), Soft Keys, Talkback.
+- **Setup**: Connection, Audio (PAFL, Talkback, SigGen), Surface (Strip Assign, Soft Controls, Surface Prefs).
 - **Utility**: protocol monitor (TX/RX frames, unmapped frames flagged, raw send).
 
-Settings (last target, talkback) are saved to `~/.config/sqsurface/state.json` (Linux) or `%APPDATA%\SQ5\state.json` (Windows).
+Settings (last target) are saved to `~/.config/sqsurface/state.json` (Linux) or `%APPDATA%\SQ5\state.json` (Windows).
 
 ## Protocol coverage
 
@@ -66,7 +66,7 @@ Settings (last target, talkback) are saved to `~/.config/sqsurface/state.json` (
 | Mute groups 1-8 | Read + write. |
 | DCA 1-8 fader, mute, name | Read (fader confirmed against a real SQ-5; mute byte inferred). Write addressing unconfirmed (`--dca-base`). |
 | Scenes: list, select, recall, store, delete, rename | Yes. Recall = select, then GO. Console-side store, rename and delete are followed for all 300 scenes; store, delete and rename from the app are limited to scenes 1-256 until confirmed above that. |
-| Talkback on + setup | Send-only setup; on/off state is inferred from the desk's talk-key events. |
+| Talkback, PAFL and signal generator setup | Read + write, incl. the per-mix assigns. Talk on/off is inferred from the desk's talk-key events. Talkback 48V write is by analogy with the channel preamp. |
 | Channel / mix / DCA name and LCD colour | Read + write (names 6 chars on write). |
 | **Surface layers A-F (strip assign)** | **Read live from the desk.** Not writable: change it on the console. |
 | Input / output patch | Read live from the desk (input source per channel; output table with slots 1-12 taken as the local XLR outputs, higher slots unmapped). Write is send-only. |
@@ -100,7 +100,7 @@ sqsurface/engine.py     state, echo/blob guards, scenes, talkback, patching, rec
 sqsurface/dummy.py      simulated desk speaking the same protocol
 sqsurface/server.py     aiohttp HTTP + WebSocket hub, persistence
 sqsurface/tray.py       system tray launcher (Windows build)
-sqsurface/web/          core.js (state/link), surface.js (panel), screen.js (touchscreen), style.css,
+sqsurface/web/          core.js (state/link), surface.js (panel), screen.js (touchscreen frame + Processing), pages_*.js (one module per screen key, laid out after the SQ Reference Guide V1.6; controls without protocol backing carry the red "not yet implemented" star), style.css,
                         main.js (entry), touch.js (touch views), legacy.js -> app.legacy.js (bundle for old browsers), manifest.json
 tools/                  build_web.sh (rebuild app.legacy.js after any web change), make_icons.sh
 packaging/windows/      PyInstaller spec, Inno Setup script, build.ps1
@@ -116,8 +116,8 @@ To find an unknown function: Utility > protocol monitor, operate the control on 
 Read-only captures on an SQ-5 (fw 1.6.0) while the console was operated. Offsets are relative to the
 336-byte channel block (`884 + addr*336`) unless stated. Frames are `f7 b0 cat reg ch mod lo hi`.
 
-PEQ, compressor, scene notices and group membership below are in the code. Side chain source,
-cue list, global filter, safes and talkback assign read-back are not yet.
+PEQ, compressor, scene notices, group membership and Setup > Audio below are in the code. Side chain
+source, cue list, global filter and safes are not yet.
 
 **PEQ** (cat 0x11, bands are 6 bytes from +124: gain u16, freq u16, width u8, shape u8)
 - Width: +128 / +134 / +140 / +146, reg = band base + 2. Steps 1..25:
@@ -145,6 +145,67 @@ cue list, global filter, safes and talkback assign read-back are not yet.
   0x10 of bytes 0 and 4) and 85984 (0x3f).
 - Channel safe: `f7 65 03 0c <addr> 00 <on> 00`; bit 2 of the flag byte at +332.
 
+**Setup > Audio** (desk-wide; "inline" = value in the ch/mod bytes: `f7 b0 cat reg lo hi 00 00`)
+- Talkback (b0 0x43): trim cat 0x15 reg 0x21 inline, blob 83072 u16 (-24..+24 dB). HPF freq reg 0x20
+  inline, 83074 u16 (20 Hz..2 kHz, EQ scale). HPF in reg 0x1f inline, 83076. Momentary + Latch
+  cat 0x0b reg 0x11 inline, 83077. Talk key cat 0x0b reg 0x10 (down / up).
+- Talkback preamp = socket 58 of the preamp table: gain `f7 43 0c 0c 3a 01 lo hi` (80260), pad reg
+  0x0e (80263). So the table entry is gain u16, 48V +2, pad +3.
+- PAFL (b0 0x42, cat 0x15, inline): flag byte 83088: additive reg 0x0e bit 1, sel follow PAFL 0x0f
+  bit 2, LR to PAFL 0x10 bit 3, PAFL follow mix 0x11 bit 6, output AFL 0x12 bit 5, input AFL 0x13
+  bit 4, input override mix 0x14 bit 7. Listen level reg 0x18, 83080 u16 (fader scale). PFL trim reg
+  0x19, 83082 u16 (-24..0 dB). Delay cat 0x14 reg 0x0e, 83086 u16 (96 per ms, max 682 ms).
+- Input to PAFL source: `f7 42 07 12 6a 00 <n> 00`, +328 of block 0x6a (36828): 0 post preamp,
+  2 post PEQ, 4 post compressor, 3 post delay/AMM (3 confirmed, the rest by tap order).
+- Reg 0x17 / 83089 bit 0 toggled with "Ext In to PAFL" but with inverted sense: not in the code.
+- Signal generator (b0 0x44, cat 0x15, value word): type reg 0x1b, 83071 (0 sine, 1 white, 2 pink,
+  3 band-pass). Freq reg 0x1c, 83066 u16 (EQ scale). Level reg 0x1d, 83068 u16 (-72..+18 dB). Mute
+  reg 0x1e, 83070. Assign to a mix: `f7 44 0b 0e <addr> 00 <on> 00`, +330 of the mix's block.
+
+**Surface preferences** (b0 0x60, cat 0x24, inline; in the code except PEQ Band Follow Screen)
+- Switches, each confirmed one at a time: Processing Screens Follow Surface reg 0x13 (84594 bit 2),
+  Confirm Scene Operations reg 0x14 (84594 bit 3), Preamp On Surface reg 0x16 (84594 bit 6),
+  Safe I/O Patching reg 0x18 (84595 bit 0), FX Screen Follow Sel reg 0x19 (84595 bit 1).
+  PEQ Band Follow Screen is 84594 bit 7 and sends no live frame, so its command is unknown.
+- Delay units reg 0x1a, 84595 bits 2-3 (0 ms, 1 metres, 2 feet, 3 samples).
+- Brightness u16 (0..0xffff): touchscreen reg 0x0c 84584, LEDs 0x0d 84586, strip LCDs 0x0e 84588,
+  light bar brightness 0x0f 84590, light bar balance 0x10 84592 (order as the dials were turned).
+
+**Strip assign** (in the code)
+- `f7 48 09 21 <slot> <layer> <type> <id>`: slot and layer 0-based, type 1 = channel address,
+  2 = DCA number (0-based), `00 00` = empty. Stored in the layer table (104 + layer*97 + 1 + slot*3).
+
+**Input ganging** (read side in the code; the client's write command is not known)
+- Gang of an input channel: +308 of its block (0-based, 0xff = none).
+- Linked attributes: u16 at 90084 + gang*4. Bit 0 Trim, 1 Filter, 2 Gate, 3 PEQ, 5 Compressor,
+  6 Delay, 7 Fader, 8 Mute, 9 Pan, 10 Routing, 11 Direct Out.
+- Desk notice, sub 0x08, 27 bytes: `70 2f 0c <gang> 00 00 00 <mask u32> <count> <12 member addrs,
+  ff = empty> 00 00 00`. Linking an attribute copies the source member's settings onto the others.
+
+**Routing** (in the code)
+- Send pre / post: `f7 3a 07 0f <ch> <dest> <1 pre | 0 post> 00`, dest as for send levels (0x10.. mixes,
+  0x23.. FX). Bit 0 of the send's flag byte (send record +4; bit 1 is send on).
+- DCA assign: `f7 3a 07 1d <ch> <dca 0-7> <on> 00`, mask at +316 of the channel block.
+  Mute group assign: `f7 3a 07 1b <ch> <group 0-7> <on> 00`, mask at +320.
+
+**Soft keys** (in the code)
+- Table: 8 bytes per key from 83100: `[option, 0, function, sub option, 0 x4]`.
+- Assign: `f7 52 20 0c <key 0-based> <function> <sub option> <option>`. The app sends the same frame
+  (assumed to be accepted from a client; not yet tried on a real desk).
+- Functions: 00 Unassigned, 01 Channel Mute, 02 Mute Group, 03 DCA Mute, 04 Tap Tempo, 05 Recall Scene,
+  06 Scene Store Current, 07 Scene Recall Go, 08 Scene Next, 09 Scene Previous, 0a Channel PAFL,
+  0b DCA PAFL, 0c PAFL Clear, 0d SQ Drive Stereo Play, 0e SQ Drive Stereo Rec., 0f SQ Drive Multitrack,
+  10 MMC, 11 DAW Control, 12 Talk, 13 Mix Select, 14 Global Tap Tempo, 15 AMM In/Out,
+  16 AMM Channel On/Off, 17 MIDI note On/Off, 18 MIDI Program change, 19 DCA Spill On/Off, 1a Select.
+- Option decoded for: Mute Group and DCA Mute (number, 0-based), Mix Select (mix address, 0x58 = Aux 1).
+  Seen but not decoded: the SQ Drive functions default to option 1, Tap Tempo to sub option 3.
+
+**PAFL state** (in the code)
+- The desk sends `f7 08 15 0c <ch> 00 00 00` on every PAFL press, on or off alike, and reports nothing
+  about PAFL at connect or in the state blob. The lit PAFL keys are in the UDP meter stream instead:
+  frame type 0x09, bit (32 + strip address), LSB first. Confirmed on inputs 0x1b and 0x28; other strip
+  types are assumed to use the same rule. Needs the meter stream (UDP allowed through the firewall).
+
 **Other**
-- Talkback assign to a mix: +331 of the mix's block (0/1). Written with cat 0x0b reg 0x0f.
+- Talkback assign to a mix: +331 of the mix's block (0/1). Written with cat 0x0b reg 0x0f, value 0x0100.
 - DCA membership +316, mute group membership +320 (bit 0 = group 1): in the code since 1.1.4.
