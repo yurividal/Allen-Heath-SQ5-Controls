@@ -139,15 +139,11 @@ desk. These are the gaps:
 | Processing | Pad and Insert: can be switched, but their state is not read from the desk | Needs capture |
 | Processing | Insert assignment, Ext In on mixes | Needs capture |
 | Processing | Graphic EQ on mixes | Needs capture |
-| Routing | Pre/Post on sends, DCA and mute group assign: built from desk captures, changing them from the app is untried on a desk | Needs confirmation |
 | Routing | All Pre / All Post, Pre/Post for groups, mixes and matrix sources, pan of sends to stereo mixes | Needs capture |
-| Routing | Assign to main LR: the switch is there but unconfirmed on a desk | Needs confirmation |
 | Routing | Direct Out | Needs capture |
 | FX | Effect type, presets and effect parameters; FX engines 5-8 | Needs capture |
 | Meters | Stereo inputs, FX sends and returns, groups, USB, RTA | Needs capture |
-| Setup | Talkback, PAFL, Signal Generator, Surface Prefs, Strip Assign and soft key assignment: built from desk captures, changing them from the app is untried on a desk | Needs confirmation |
 | Setup | Talkback source select; PAFL external input | Needs capture |
-| Setup | PAFL lights: read from the meter stream, confirmed on input channels only (mixes, groups, FX and LR assumed) | Needs confirmation |
 | Setup | Digital I/O, I/O Port, Mixer Config, Network Setup and Users pages: drawn only | Needs capture |
 | Setup | Surface preferences: "PEQ Band Follow Screen" (the desk sends no message for it) | Unknown command |
 | Setup | Ganging: shown from the desk, cannot be changed | Needs a capture of another app doing it |
