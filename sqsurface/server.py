@@ -116,6 +116,10 @@ class Hub:
                 e.scene_delete(n)
             elif op == "rename":
                 e.scene_rename(n, str(m.get("name", "")))
+        elif t == "fxtap":
+            e.fx_tap(int(m["v"]))
+        elif t == "fxp":
+            e.fx_param(int(m["u"]), int(m["i"]), int(m["v"]))
         elif t == "soft":
             e.soft_assign(int(m["key"]), int(m["code"]), m.get("s") or None)
         elif t == "talk":

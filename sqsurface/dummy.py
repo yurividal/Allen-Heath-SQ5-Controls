@@ -113,6 +113,17 @@ class DummyDesk:
             src, kind = (0x58 + slot, 0x0F) if slot < 10 else (0x68, 0x0F + slot - 10)
             o = pm.OUT_PATCH_BASE + slot * 4
             self.blob[o : o + 4] = bytes((src, 0, kind, 0xFE))
+        # FX rack: two reverbs, a tap delay and a doubler, like a desk's default first four slots.
+        self.blob[pm.FX_MARK : pm.FX_MARK + 4] = b"\x0d\xa5\xa5\xa5"
+        rack = [(0x02, "Plate Vocal"), (0x23, "Stereo Tap Vocal"), (0x02, "Hall Large"), (0x09, "ADT Classic"), (0, ""), (0, ""), (0, ""), (0, "")]
+        for u, (code, name) in enumerate(rack):
+            o = pm.FX_BASE + u * pm.FX_STRIDE
+            self.blob[o : o + 2] = bytes((2, code))
+            self.blob[o + 2 : o + 2 + len(name)] = name.encode()
+            if code:
+                for i in range(12):
+                    self.blob[o + 22 + i * 2 : o + 24 + i * 2] = (0x8000 + (0x10 if i in (4, 6) else 0x80)).to_bytes(2, "little")
+        self.blob[pm.FX_TAP : pm.FX_TAP + 2] = (500).to_bytes(2, "little")
         self.blob[pm.SOFT_MARK : pm.SOFT_MARK + 4] = b"\x0a\xa5\xa5\xa5"
         for key in range(6):  # Mute Groups 1-6, then unassigned, then Global Tap Tempo
             self.blob[pm.SOFT_BASE + key * 8 : pm.SOFT_BASE + key * 8 + 4] = bytes((key, 0, pm.SOFT_FN_MG, 0))
@@ -273,6 +284,12 @@ class DummyDesk:
             if d.mod < pm.LAYER_COUNT and d.ch < pm.LAYER_SLOTS:
                 o = pm.LAYER_BASE + d.mod * pm.LAYER_STRIDE + 1 + d.ch * 3
                 self.blob[o : o + 2] = bytes((d.val & 0xFF, d.val >> 8))
+                self._broadcast(d.encode())
+            return
+        if d.cat == 0x17 and d.reg == 0x0C:  # FX parameter: [unit][parameter][value]
+            if d.ch < pm.FX_UNITS and d.mod < pm.FX_PARAMS:
+                o = pm.FX_BASE + d.ch * pm.FX_STRIDE + 22 + d.mod * 2
+                self.blob[o : o + 2] = d.val.to_bytes(2, "little")
                 self._broadcast(d.encode())
             return
         if d.cat == 0x20 and d.reg == 0x0C:  # soft key assign: [key][function][sub option][option]

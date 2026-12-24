@@ -48,6 +48,7 @@ def _build_strips(dca_base: int) -> list[Strip]:
 # ── Parameters ──────────────────────────────────────────────────────────────
 
 IN = frozenset({"ip", "st"})
+MIXES = frozenset({"mix", "lr", "grp", "mtx"})  # channels with a Mix Ext In instead of an input source
 CH = frozenset({"ip", "st", "fxr"})  # things that feed mixes
 BUS = frozenset({"mix", "lr", "grp", "fxs", "mtx"})
 ALL = CH | BUS
@@ -156,6 +157,12 @@ SOFT_FNS: list[tuple[int, str, str | None]] = [
 SOFT_NAMES = {code: name for code, name, _ in SOFT_FNS}
 SOFT_OPTION = {code: opt for code, _, opt in SOFT_FNS if opt is not None}
 NAME_LEN = 16  # name field at blk+0
+# FX engines: section 0d, 8 units of [02, type, preset name x20, 66 parameters u16]. A parameter
+# moved on the console sends f7 40 17 0c <unit 0-7> <parameter> <value u16>. Captured from an SQ-5.
+FX_MARK, FX_BASE, FX_STRIDE, FX_UNITS, FX_PARAMS = 87400, 87404, 154, 8, 66
+FX_NAME_LEN = 20
+FX_TYPES = {0x00: "", 0x02: "smr", 0x09: "adt", 0x23: "tap"}  # types seen so far; others show their code
+FX_TAP = 89868  # Global Tap Tempo in ms, u16
 
 
 def blob_field(fmt: str) -> tuple[int, int]:
@@ -182,6 +189,7 @@ class Param:
     # (f7 b0 cat reg lo hi 00 00) instead of the value word.
     ch: int = 0
     inline: bool = False
+    anymod: bool = False  # the mod byte carries the channel selected on the desk, not an address
 
     def frame(self, addr: int, value: float | bool) -> p.Dsp:
         w = self.codec.to_wire(value)
@@ -219,8 +227,9 @@ def _params() -> list[Param]:
         P("gain", 0x08, 0x0C, 0x0C, 0x01, p.Db(0, 60), IN, Blob("pre", 0, "u16"), 0, "Gain"),
         P("phantom", 0x38, 0x0C, 0x0D, 0x01, BOOL, IN, Blob("pre", 2, "u8"), False, "48V"),
         P("pad", 0x38, 0x0C, 0x0E, 0x01, BOOL, IN, Blob("pre", 3, "u8"), False, "Pad"),
-        P("trim", 0x38, 0x0C, 0x0F, 0x00, p.Db(-24, 24), IN, Blob("blk", 324, "u16"), 0, "Trim"),
-        P("polarity", 0x38, 0x0C, 0x10, 0x00, BOOL, IN, Blob("blk", 332, "bit0"), False, "Polarity"),
+        # On a mix these act on its Mix Ext In (captured on an SQ-5 Aux: same registers and offsets).
+        P("trim", 0x38, 0x0C, 0x0F, 0x00, p.Db(-24, 24), IN | MIXES, Blob("blk", 324, "u16"), 0, "Trim"),
+        P("polarity", 0x38, 0x0C, 0x10, 0x00, BOOL, IN | MIXES, Blob("blk", 332, "bit0"), False, "Polarity"),
         # ── HPF ──
         P("hpf.on", 0x08, 0x0E, 0x0C, 0x00, BOOL, IN, Blob("blk", 87, "u8"), False, "HPF In"),
         P("hpf.freq", 0x08, 0x0E, 0x0D, 0x00, p.Freq(20, 2000), IN, Blob("blk", 84, "u16"), 100, "HPF Freq"),
@@ -233,7 +242,9 @@ def _params() -> list[Param]:
         P("gate.release", 0x38, 0x0F, 0x11, 0x00, p.TimeMs(10, 1000), IN, Blob("blk", 94, "u16"), 100, "Release"),
         P("gate.hold", 0x38, 0x0F, 0x12, 0x00, p.TimeMs(10, 5000), IN, Blob("blk", 96, "u16"), 50, "Hold"),
         # ── insert ──
-        P("insert.on", 0x38, 0x10, 0x0C, 0x00, BOOL, ALL, None, False, "Insert In"),
+        # The desk's register is "bypass": 1 = insert out. Captured on an SQ-5 input (In lit = 0), state
+        # at +49 of the channel block; other strip types are assumed to match.
+        P("insert.on", 0x38, 0x10, 0x0C, 0x00, p.Bool(invert=True), ALL, Blob("blk", 49, "u8"), False, "Insert In"),
         # ── PEQ (category 0x11) ──
         P("peq.on", 0x38, 0x11, 0x1A, 0x00, BOOL, ALL, Blob("blk", 173, "u8"), False, "PEQ In"),
         # ── compressor ──
@@ -291,6 +302,13 @@ def _params() -> list[Param]:
         out.append(P(f"fxsendon.{n}", 0x09, 0x07, 0x0D, 0x23 + n - 1, BOOL, CH, Blob("sec", 114 + (n - 1) * 6 + 4, "bit1"), True, f"FX{n} On"))  # fmt: skip
         out.append(P(f"fxsendpre.{n}", 0x09, 0x07, 0x0F, 0x23 + n - 1, BOOL, CH, Blob("sec", 114 + (n - 1) * 6 + 4, "bit0"), False, f"FX{n} Pre"))  # fmt: skip
 
+    # Graphic EQ of a mix: 28 bands, 31 Hz to 16 kHz, +/-12 dB, the band number in the mod byte.
+    # Captured from an SQ-5 on an Aux (f7 38 12 0e 5b 0f .. .. = Aux4, 1 kHz band; bands 1, 16 and 28
+    # were moved); other mix types are assumed to match.
+    out.append(P("geq.on", 0x38, 0x12, 0x0C, 0x00, BOOL, OUTS, Blob("blk", 241, "u8"), True, "GEQ In"))
+    for n in range(1, 29):
+        out.append(P(f"geq.{n}", 0x38, 0x12, 0x0E, n - 1, p.Db(-12, 12), OUTS, Blob("blk", 176 + (n - 1) * 2, "u16"), 0, f"GEQ band {n}"))
+
     # DCA and mute group membership of a channel: one switch per group, the group number in the mod
     # byte. Captured from an SQ-5 on an input channel (f7 3a 07 1d 1b 07 01 00 = Ip28 into DCA 8,
     # reg 0x1b for mute groups); other strip types use the same block offsets.
@@ -313,6 +331,19 @@ def _params() -> list[Param]:
 
     tb_pre = {"ch": 0x3A, "mod": 0x01}
     out += [
+        # RTA settings (one set for the desk; shown on the GEQ and PEQ screens). Captured from an SQ-5.
+        # The dials have no scale on the desk: 0..100 here is the dial travel between the two end stops
+        # (Average 0x0090..0x8000, Max / Peak 0x0190..0x3333). "rta.mode" and "rta.lf" are sent with the
+        # channel selected on the desk in the mod byte (Engine.set_param). RTA On (90684 bit 0) and
+        # Follow This Device (bit 3) change without a message, so they cannot be written.
+        S("rta.avg", 0x38, 0x34, 0x13, p.Scaled(0.44, 100, 327.68, kind="pct"), 90688, "u16", 50, "RTA Average", ch=1),
+        S("rta.peak", 0x38, 0x34, 0x14, p.Scaled(3.05, 100, 131.07, kind="pct"), 90686, "u16", 50, "RTA Max / Peak", ch=1),
+        S("rta.trim", 0x38, 0x34, 0x16, p.Db(-30, 30), 90690, "u16", 0, "RTA Trim", ch=1),
+        S("rta.mode", 0x38, 0x34, 0x1A, p.Enum(0, 2), 90684, "bits5:2", 2, "RTA Max / Off / Peak", ch=1, anymod=True),
+        S("rta.lf", 0x38, 0x34, 0x18, BOOL, 90684, "bit2", False, "RTA LF Damping", ch=1, anymod=True),
+        # Source: 1 = follows the selected channel, 2 = fixed on the channel in the mod byte (the desk
+        # fixes the one selected at that moment; its address is also kept at 90695).
+        S("rta.source", 0x34, 0x34, 0x0C, p.Enum(1, 2), 90694, "u8", 1, "RTA Source", ch=1, anymod=True),
         S("tb.trim", 0x43, 0x15, 0x21, p.Db(-24, 24), 83072, "u16", 0, "Trim", inline=True),
         S("tb.hpf.freq", 0x43, 0x15, 0x20, p.Freq(20, 2000), 83074, "u16", 130, "HPF Frequency", inline=True),
         S("tb.hpf.on", 0x43, 0x15, 0x1F, BOOL, 83076, "u8", True, "HPF In", inline=True),
@@ -421,7 +452,7 @@ class Registry:
     def resolve_sys(self, d: p.Dsp) -> tuple[Strip, Param] | None:
         """Map an incoming DSP frame to a desk-wide setting, or None."""
         prm = self._sys_wire.get((d.cat, d.reg))
-        if prm is None or not (prm.inline or (d.ch == prm.ch and d.mod == prm.mod)):
+        if prm is None or not (prm.inline or (d.ch == prm.ch and (prm.anymod or d.mod == prm.mod))):
             return None
         return self.by_id["sys"], prm
 

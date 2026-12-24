@@ -206,6 +206,63 @@ source, cue list, global filter and safes are not yet.
   frame type 0x09, bit (32 + strip address), LSB first. Confirmed on inputs 0x1b and 0x28; other strip
   types are assumed to use the same rule. Needs the meter stream (UDP allowed through the firewall).
 
+**Insert** (In switch in the code)
+- In / out: `f7 38 10 0c <ch> 00 <v> 00`, where v is "bypass": 0 = In, 1 = out. State at +49 of the
+  channel block (1 = out). The desk refuses In until send and return are assigned.
+- Assigning FX unit 8 to Ip28 sent `f7 10 0b 0d 1b 05 07 2b` and `f7 10 0b 0d 07 18 1b 21`; unassign sent
+  `f7 0b 10 0e 1b 05 07 2b`. Blob: +28 (3 bytes) and +40 (3 bytes) of the block. Not decoded, not in the code.
+
+**Graphic EQ** (in the code)
+- In: `f7 38 12 0c <mix> 00 <on> 00`, state at +241 of the mix block.
+- Band gain: `f7 38 12 0e <mix> <band 0-27> <gain u16>`, dB scale (0x8000 = 0, +/-12 dB), stored at
+  +176 + 2 x band. Bands 31 Hz to 16 kHz in third octaves. Captured on Aux4 (bands 0, 15, 27).
+
+**RTA settings** (dials, Max/Off/Peak and LF Damping in the code)
+- All `f7 38 34 <reg> 01 <mod> <value u16>`. Average reg 0x13 (0x0090 slow .. 0x8000 fast, blob 90688),
+  Max / Peak rate reg 0x14 (0x0190 .. 0x3333, blob 90686), Trim reg 0x16 (dB scale, -30..+30, blob 90690).
+- Max / Off / Peak reg 0x1a (0, 1, 2; 90684 bits 5-6) and LF Damping reg 0x18 (90684 bit 2) carry the
+  channel selected on the desk in the mod byte; the desk announces that channel on every Sel press
+  with `f7 34 34 0c 01 <ch> 01 00`.
+- Source: `f7 34 34 0c 01 <ch> <1 selected | 2 fixed> 00`, stored at 90694, fixed channel address at
+  90695. The desk fixes the channel selected at that moment; while fixed, Sel presses send no such frame.
+- A Sel key on the desk also sends `f7 08 09 0c <strip> 00 01 <ch>` (`... 00 00` when deselected).
+- No message seen for RTA On (90684 bit 0) and Follow This Device (90684 bit 3).
+
+**Mix Ext In** (in the code)
+- Same mechanism as an input's source: `f7 38 0b 0d <socket 0-based> <1 local | 2 SLink | 3 USB> <mix> 20`,
+  stored at +24 (socket) and +26 (type) of the mix block. Unassign: `f7 38 0b 0c 00 00 <mix> 20`.
+- Trim (cat 0x0c reg 0x0f, +324), polarity (reg 0x10, +332 bit 0) and delay (cat 0x14) use the input
+  registers with the mix address. Captured on Aux4.
+
+**FX engines** (rack contents, preset names, tap tempo display and the ADT Doubler in the code)
+- Section 0d at 87400. Per unit, 154 bytes from 87404: `02`, type code, preset name (20 bytes), then
+  66 parameters as u16. Type codes seen: 0x02 SMR Reverb, 0x09 ADT Doubler, 0x23 Stereo Tap Delay, 0 empty.
+- Parameter: `f7 40 17 0c <unit 0-7> <parameter> <value u16>`. Values are raw, 0x8000-based.
+- ADT Doubler: 3 Thickness, 5 Delay Separation, 7 Autopan Speed (0x8010..0x8140), 8 Autopan Depth
+  (0x8000 off .. 0x9400), 4 Wide, 6 Quad Track (0x8000 / 0x8010). Labelled by the order they were moved.
+- SMR Reverb (front panel): 0 LF Cut (0x29aa Off .. 0x7797 = 400 Hz), 1 HF Cut and 4 HF Decay
+  (0xa162 = 2 kHz .. 0xdd2e = 20 kHz), all on the channel frequency scale `Hz = 10^((w + 9218) / 15308)`;
+  2 Predelay `ms = (w - 0x8000) / 16` (0..170); 3 Decay Time `s = 10^((w - 35747.5) / 5957.5)`
+  (0x745e = 0.10 .. 0xa2e9 = 10.00); 5 HF Slope `(w - 0x8000) / 16` (1.0..10.0). The scales reproduce
+  the six values the desk displayed.
+- SMR Expert pages (Page steps through five): Reflections 6 Diffusion (0..20), 7 Size (1..10), 8 Shape
+  (1..20), 9 Ref Detail (0..20); Echoes 10 Echo 1 and 12 Echo 2 (20..170 ms), 11 and 13 their levels;
+  Decay Texture 14 Body Diffusion, 15 Tail Diffusion (0..20), 16 Mod Depth, 17 Mod Speed (1..20);
+  Decay Spectrum 18 LF Decay and 20 Colour (-10..5), 19 LF XOver (20 Hz..1 kHz), 21 Colour Freq
+  (500 Hz..15 kHz); Reflection/Decay Level 22 Ref Level, 23 Decay Level. Plain numbers and ms are
+  `(w - 0x8000) / 16` (the desk shows whole numbers rounded down), levels `dB = (w - 0x8000) / 256`
+  with 0x5800 = Off, frequencies on the channel scale. Expert and Page send nothing: they are views.
+  The reverb model ("Classic") is not decoded.
+- Stereo Tap Delay: 0 L and 1 R time in plain ms (5..2700, no 0x8000 offset); 2 Scatter, 9 Link
+  (0x8010 = on); 3 Feedback, 4 Width (0x8010..0x8140); 5 input high-pass (0x29cb = 20 Hz .. 0xc562 = 8 kHz),
+  6 input low-pass (0x7797 = 400 Hz .. 0xdd2e = 20 kHz), 7 feedback filter frequency (0x8f63 = 1 kHz ..
+  0xdd2e), 8 its slope (0x8010..0x80a0); 10 tap source (0x8000 Local, 0x8010 Global); 13 display
+  (0x8000 ms, 0x8010 BPM); 11 L and 12 R note division, 13 steps 0x8000..0x80c0 in 0x10, from the low
+  end: 1/16r, 1/16, 1/8r, 1/16., 1/8, 1/4r, 1/8., 1/4, 1/2r, 1/4., 1/2, 1r, 1/2. (as read off the dial). Switching to Global makes the desk push the global tempo into 0 and 1.
+- Global Tap Tempo: `f7 40 15 22 <ms lo> <ms hi> 00 00`, stored at 89868 (u16 ms). A tap-synced delay then
+  gets `f7 17 17 0c <unit> 00|01 <ms>`. Writing it works (863 set and read back, the delay followed); the
+  desk's limits were not captured, so the app accepts 50..2000 ms.
+
 **Other**
 - Talkback assign to a mix: +331 of the mix's block (0/1). Written with cat 0x0b reg 0x0f, value 0x0100.
 - DCA membership +316, mute group membership +320 (bit 0 = group 1): in the code since 1.1.4.

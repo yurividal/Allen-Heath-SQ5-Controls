@@ -162,12 +162,13 @@ class Bool:
     lo: float = 0
     hi: float = 1
     on: int = 1  # wire value for "on" (the talkback assign uses 0x0100)
+    invert: bool = False  # the desk stores the opposite, e.g. insert "bypass" for the In switch
 
     def to_wire(self, v: float) -> int:
-        return self.on if v else 0
+        return self.on if bool(v) != self.invert else 0
 
     def from_wire(self, w: int) -> bool:
-        return w != 0
+        return (w != 0) != self.invert
 
 
 @dataclass(frozen=True)

@@ -38,22 +38,28 @@
     ws && ws.readyState === 1 && ws.send(JSON.stringify(msg));
   }
   function apply(m) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     switch (m.t) {
       case "hello":
         S.meta = m.meta, S.version = m.version || "", S.strips = Object.fromEntries(m.meta.strips.map((s) => [s.id, s])), S.cfg = m.ui || {}, fire("hello");
         break;
       case "snap":
-        Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: (_a = m.layers) != null ? _a : null, colors: (_b = m.colors) != null ? _b : {}, groups: (_c = m.groups) != null ? _c : {}, gangs: (_d = m.gangs) != null ? _d : null, softkeys: (_e = m.softkeys) != null ? _e : null, patch: (_f = m.patch) != null ? _f : null }), fire("snap");
+        Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: (_a = m.layers) != null ? _a : null, colors: (_b = m.colors) != null ? _b : {}, groups: (_c = m.groups) != null ? _c : {}, gangs: (_d = m.gangs) != null ? _d : null, fx: (_e = m.fx) != null ? _e : null, softkeys: (_f = m.softkeys) != null ? _f : null, patch: (_g = m.patch) != null ? _g : null }), fire("snap");
         break;
       case "batch":
         for (let x of m.m) apply(x);
         break;
       case "p":
-        ((_i = (_g = S.values)[_h = m.s]) != null ? _i : _g[_h] = {})[m.k] = m.v, notify(m.s, m.k);
+        ((_j = (_h = S.values)[_i = m.s]) != null ? _j : _h[_i] = {})[m.k] = m.v, notify(m.s, m.k);
         break;
       case "name":
         S.names[m.s] = m.v, fire("name", m.s);
+        break;
+      case "fx":
+        S.fx = m.v, fire("fx");
+        break;
+      case "fxp":
+        S.fx && (S.fx.units[m.u].p[m.i] = m.v), fire("fxp", m.u, m.i);
         break;
       case "gangs":
         S.gangs = m.v, fire("cfg");
@@ -210,7 +216,7 @@
       case "pct":
         return Math.round(v) + " %";
       case "enum":
-        return k === "comp.ratio" ? ((_a = S.meta.compRatios[v]) != null ? _a : "inf") + ":1" : k === "hpf.slope" ? ((_b = S.meta.hpfSlopes[v]) != null ? _b : "?") + " dB/oct" : k.endsWith(".shape") ? (_c = S.meta.peqShapes[v]) != null ? _c : `Type ${v}` : k.endsWith(".width") ? ((_e = (_d = S.meta.peqWidths[v]) == null ? void 0 : _d[0]) != null ? _e : "?") + " oct" : k === "comp.sc.type" ? (_f = S.meta.scFilters[v]) != null ? _f : `Type ${v}` : k === "sg.type" ? (_g = S.meta.sigTypes[v]) != null ? _g : `Type ${v}` : k === "pafl.source" ? (_h = S.meta.paflSources[v]) != null ? _h : `Source ${v}` : k === "surf.delayunits" ? (_i = S.meta.delayUnits[v]) != null ? _i : `Unit ${v}` : String(v);
+        return k === "comp.ratio" ? ((_a = S.meta.compRatios[v]) != null ? _a : "inf") + ":1" : k === "hpf.slope" ? ((_b = S.meta.hpfSlopes[v]) != null ? _b : "?") + " dB/oct" : k.endsWith(".shape") ? (_c = S.meta.peqShapes[v]) != null ? _c : `Type ${v}` : k.endsWith(".width") ? ((_e = (_d = S.meta.peqWidths[v]) == null ? void 0 : _d[0]) != null ? _e : "?") + " oct" : k === "comp.sc.type" ? (_f = S.meta.scFilters[v]) != null ? _f : `Type ${v}` : k === "sg.type" ? (_g = S.meta.sigTypes[v]) != null ? _g : `Type ${v}` : k === "rta.source" ? v === 2 ? "Fixed Channel" : "Selected Channel" : k === "pafl.source" ? (_h = S.meta.paflSources[v]) != null ? _h : `Source ${v}` : k === "surf.delayunits" ? (_i = S.meta.delayUnits[v]) != null ? _i : `Unit ${v}` : String(v);
       default:
         return String(Math.round(v * 100) / 100);
     }
@@ -276,6 +282,8 @@
         // { in: {ip1: 'Local 1'}, out: [{i, s, lr, txt}] } as read from the desk
         groups: {},
         // id -> [DCA membership bits, mute group bits]
+        fx: null,
+        // FX rack read from the desk: { units: 8 x { type, code, preset, p: raw values }, tap: ms }
         gangs: null,
         // { members: 8 lists of strip ids, attrs: 8 bit masks } read from the desk
         colors: {},
@@ -715,17 +723,57 @@
   });
 
   // pages_fx.js
+  function liveKnob(el, i, lo, hi) {
+    if (!S.fx) return ni(el);
+    let u = unitNo, paint = () => {
+      var _a;
+      return el.style.transform = `rotate(${((((_a = raw(i)) != null ? _a : lo) - lo) / (hi - lo) - 0.5) * 270}deg)`;
+    };
+    scope.on("fxp", (uu, ii) => uu === u - 1 && ii === i && paint()), paint();
+    let y0 = 0, v0 = 0, move = (e) => send({ t: "fxp", u: u - 1, i, v: Math.round(Math.max(lo, Math.min(hi, v0 + (y0 - e.clientY) / 120 * (hi - lo)))) });
+    return el.style.touchAction = "none", el.onpointerdown = (e) => {
+      var _a;
+      return el.setPointerCapture(e.pointerId), y0 = e.clientY, v0 = (_a = raw(i)) != null ? _a : lo, el.onpointermove = move;
+    }, el.onpointerup = el.onpointercancel = () => el.onpointermove = null, el;
+  }
+  function liveSwitch(el, i, cls = "on", flip = !1) {
+    if (!S.fx) return ni(el);
+    let u = unitNo, paint = () => {
+      var _a;
+      return el.classList.toggle(cls, ((_a = raw(i)) != null ? _a : 32768) > 32768 !== flip);
+    };
+    return scope.on("fxp", (uu, ii) => uu === u - 1 && ii === i && paint()), paint(), el.onclick = () => {
+      var _a;
+      return send({ t: "fxp", u: u - 1, i, v: ((_a = raw(i)) != null ? _a : 32768) > 32768 ? 32768 : 32784 });
+    }, el;
+  }
   function followSel() {
     if (!selChanged) return !1;
     selChanged = !1;
     let m = /^fx[sr](\d)$/.exec(ui.sel);
     return !m || !has("sys", "surf.fxfollow") || !valOr("sys", "surf.fxfollow") || tab.fx === +m[1] ? !1 : (tab.fx = +m[1], !0);
   }
-  function knob(label, [tl, tr, bl, br] = [], cls = "", labelTop = !1) {
-    let lab3 = label ? h("small.fx-kl", {}, label) : null, marks2 = (a, b) => h("span.fx-km", {}, h("i", {}, a != null ? a : ""), h("i", {}, b != null ? b : ""));
-    return h("div.fx-knob " + cls, {}, labelTop ? lab3 : null, h("div.fx-kr", {}, marks2(tl, bl), ni(h("span.fx-kc")), marks2(tr, br)), labelTop ? null : lab3);
+  function lbox(label, i, kind, lo, hi) {
+    let box2 = h("span.fx-pvb", {}, "--"), el = h("div.fx-pv", {}, box2, h("small", {}, label));
+    if (!S.fx) return h("div.fx-pv", {}, ni(box2), h("small", {}, label));
+    let u = unitNo, paint = () => box2.textContent = raw(i) === null ? "--" : FXFMT[kind](raw(i));
+    scope.on("fxp", (uu, ii) => uu === u - 1 && ii === i && paint()), paint();
+    let set = (v) => send({ t: "fxp", u: u - 1, i, v: Math.round(Math.max(lo, Math.min(hi, v))) }), y0 = 0, v0 = 0, move = (e) => set(v0 + (y0 - e.clientY) / 160 * (hi - lo));
+    return box2.style.touchAction = "none", box2.style.cursor = "ns-resize", box2.title = "Drag up or down, or scroll", box2.onpointerdown = (e) => {
+      var _a;
+      return box2.setPointerCapture(e.pointerId), y0 = e.clientY, v0 = (_a = raw(i)) != null ? _a : lo, box2.onpointermove = move;
+    }, box2.onpointerup = box2.onpointercancel = () => box2.onpointermove = null, box2.addEventListener("wheel", (e) => {
+      var _a;
+      return e.preventDefault(), set(((_a = raw(i)) != null ? _a : lo) + (e.deltaY < 0 ? 1 : -1) * (hi - lo) / 200);
+    }, { passive: !1 }), el;
+  }
+  function knob(label, [tl, tr, bl, br] = [], cls = "", labelTop = !1, live2 = null) {
+    let lab3 = label ? h("small.fx-kl", {}, label) : null, marks2 = (a, b) => h("span.fx-km", {}, h("i", {}, a != null ? a : ""), h("i", {}, b != null ? b : "")), cap = live2 ? liveKnob(h("span.fx-kc"), ...live2) : ni(h("span.fx-kc"));
+    return h("div.fx-knob " + cls, {}, labelTop ? lab3 : null, h("div.fx-kr", {}, marks2(tl, bl), cap, marks2(tr, br)), labelTop ? null : lab3);
   }
   function unitSmr() {
+    var _a;
+    let pg2 = SMR_EXPERT[(_a = tab.fxExpPage) != null ? _a : 0];
     return h(
       "div.fx-u.fx-smr",
       {},
@@ -734,49 +782,68 @@
         {},
         h("div.fx-smr-logo", {}, h("b", {}, "SMR"), h("span", {}, h("i", {}, "Spatial Modelling"), h("i", {}, "REVERBERATOR")), h("b", {}, "Live")),
         h("div.fx-smr-bar"),
-        ni(h("div.fx-smr-disp", {}, "--")),
-        // reverb model and preset name
-        h("div.fx-smr-box", {}, pbox("LF Cut"), pbox("HF Cut"))
+        h("div.fx-smr-disp", {}, presetOf(unitNo) || "--"),
+        // preset name, as read from the desk
+        h("div.fx-smr-box", {}, lbox("LF Cut", 0, "lfcut", 10666, 30615), lbox("HF Cut", 1, "hz", 41314, 56622))
       ),
       h(
         "div.fx-ucol.fx-smr-r",
         {},
-        h("div.fx-smr-row", {}, pbox("Predelay"), pbox("Decay Time"), pbox("HF Decay"), pbox("HF Slope")),
+        h("div.fx-smr-row", {}, lbox("Predelay", 2, "ms", 32768, 35488), lbox("Decay Time", 3, "s", 29790, 41705), lbox("HF Decay", 4, "hz", 41314, 56622), lbox("HF Slope", 5, "x", 32784, 32928)),
         h(
           "div.fx-smr-box.fx-smr-exp",
           {},
-          h("div.fx-smr-row", {}, ni(h("span.fx-pvb.fx-small", {}, "Expert")), ni(h("span.fx-pvb.fx-small", {}, "Page"))),
-          h("div.fx-smr-row", {}, ...[1, 2, 3, 4].map(() => h("span.fx-pvb.fx-none")))
+          h(
+            "div.fx-smr-row",
+            {},
+            h("span.fx-pvb.fx-small" + (tab.fxExpert ? ".active" : ""), { onclick: () => (tab.fxExpert = !tab.fxExpert, render()) }, "Expert"),
+            h("b.fx-smr-pg", {}, tab.fxExpert ? pg2[0] : ""),
+            h("span.fx-pvb.fx-small", { onclick: () => {
+              var _a2;
+              return tab.fxExpert && (tab.fxExpPage = (((_a2 = tab.fxExpPage) != null ? _a2 : 0) + 1) % SMR_EXPERT.length, render());
+            } }, "Page")
+          ),
+          h("div.fx-smr-row", {}, ...[0, 1, 2, 3].map((k) => tab.fxExpert && pg2[1][k] ? lbox(...pg2[1][k]) : h("span.fx-pvb.fx-none")))
         )
       )
     );
   }
   function unitTap() {
-    let division = (side) => h("div.fx-tdiv", {}, h("small", {}, side), ni(h("span.fx-tsel", {}, "--")));
+    var _a, _b;
+    S.fx && scope.on("fxp", (uu, ii) => uu === unitNo - 1 && ii === 13 && render());
+    let bpm = ((_a = raw(13)) != null ? _a : 32768) > 32768, global = ((_b = raw(10)) != null ? _b : 32768) > 32768, led2 = () => h("i.fx-tled"), DIV = ["1/16r", "1/16", "1/8r", "1/16.", "1/8", "1/4r", "1/8.", "1/4", "1/2r", "1/4.", "1/2", "1r", "1/2."], division = (side, i) => {
+      let el = h("span.fx-tsel", { title: "Scroll, or tap the top or bottom half" }, "--");
+      if (!S.fx) return h("div.fx-tdiv", {}, h("small", {}, side), ni(el));
+      let u = unitNo, step = () => {
+        var _a2;
+        return Math.max(0, Math.min(12, Math.round((((_a2 = raw(i)) != null ? _a2 : 32768) - 32768) / 16)));
+      }, paint = () => el.textContent = DIV[step()], go = (d) => send({ t: "fxp", u: u - 1, i, v: 32768 + 16 * Math.max(0, Math.min(12, step() + d)) });
+      return scope.on("fxp", (uu, ii) => uu === u - 1 && ii === i && paint()), paint(), el.style.cursor = "pointer", el.onclick = (e) => go(e.offsetY < el.clientHeight / 2 ? 1 : -1), el.addEventListener("wheel", (e) => (e.preventDefault(), go(e.deltaY < 0 ? 1 : -1)), { passive: !1 }), h("div.fx-tdiv", {}, h("small", {}, side), el);
+    }, mid = bpm ? [division("L", 11), led2(), h("div.fx-tdiv", {}, h("small", {}, "Tap"), h("span.fx-tapbtn", { title: "Beats per minute" }, global && S.fx ? String(Math.floor(6e4 / S.fx.tap)) : "--")), led2(), division("R", 12)] : [lbox("L TAP", 0, "rawms", 5, 2700), led2(), led2(), lbox("R TAP", 1, "rawms", 5, 2700)];
     return h(
       "div.fx-u.fx-tapd",
       {},
       h(
         "div.fx-ucol.fx-tap-l",
         {},
-        group("Input Filters", "", knob("", ["150", "1k", "20", "8k"]), knob("", ["1k6", "5k", "400", "20k"])),
+        group("Input Filters", "", knob("", ["150", "1k", "20", "8k"], "", !1, [5, 10699, 50530]), knob("", ["1k6", "5k", "400", "20k"], "", !1, [6, 30615, 56622])),
         h("div.fx-blank"),
-        ni(h("div.fx-preset"))
+        h("div.fx-preset", {}, presetOf(unitNo))
       ),
       h(
         "div.fx-ucol.fx-tap-c",
         {},
         h("div.fx-tap-logo", {}, h("b", {}, "STEREO"), h("span", {}, "Tap Delay")),
-        h("div.fx-urow", {}, division("L"), h("div.fx-tdiv", {}, h("small", {}, "Tap"), ni(h("span.fx-tapbtn", {}, "--"))), division("R")),
-        ni(h("span.fx-led-btn", {}, "Link")),
-        h("div.fx-urow", {}, sw("Local Tap", "Global Tap"), sw("BPM", "ms"))
+        h("div.fx-urow.fx-tap-mid", {}, ...mid),
+        ledBtn("Link", 9),
+        h("div.fx-urow", {}, sw("Local Tap", "Global Tap", "", 10), sw("BPM", "ms", "", 13, !0))
       ),
       h(
         "div.fx-ucol.fx-tap-r",
         {},
-        group("Feedback Filter", "", knob("Frequency", ["3k", "7k", "1k", "20k"], "", !0), knob("Slope", ["", "", "0", "10"], "", !0)),
-        ni(h("span.fx-led-btn", {}, "Scatter")),
-        h("div.fx-urow", {}, group("", "", knob("Feedback", ["", "", "0", "10"], "", !0)), group("", "", knob("Width", ["", "", "Mono", "LR"], "", !0)))
+        group("Feedback Filter", "", knob("Frequency", ["3k", "7k", "1k", "20k"], "", !0, [7, 36707, 56622]), knob("Slope", ["", "", "0", "10"], "", !0, [8, 32784, 32928])),
+        ledBtn("Scatter", 2),
+        h("div.fx-urow", {}, group("", "", knob("Feedback", ["", "", "0", "10"], "", !0, [3, 32784, 33088])), group("", "", knob("Width", ["", "", "Mono", "LR"], "", !0, [4, 32784, 33088])))
       )
     );
   }
@@ -789,16 +856,16 @@
         {},
         h("div.fx-adt-logo", {}, h("b", {}, "A.D.T"), h("span", {}, "DOUBLER"), h("small", {}, "Automatic Double Tracking Unit")),
         h("div.fx-blank.fx-line"),
-        ni(h("div.fx-preset")),
-        sw("DOUBLE TRACK", "QUAD TRACK", "fx-h")
+        h("div.fx-preset", {}, presetOf(unitNo)),
+        sw("DOUBLE TRACK", "QUAD TRACK", "fx-h", 6)
       ),
       group(
         "",
         "fx-adt-m",
-        h("div.fx-urow", {}, knob("DELAY SEPERATION", [], "red"), knob("THICKNESS", [], "red")),
-        h("div.fx-adt-wide", {}, h("small", {}, "WIDE"), sw("OFF", "ON", "fx-h"))
+        h("div.fx-urow", {}, knob("DELAY SEPERATION", [], "red", !1, [5, 32784, 33088]), knob("THICKNESS", [], "red", !1, [3, 32784, 33088])),
+        h("div.fx-adt-wide", {}, h("small", {}, "WIDE"), sw("OFF", "ON", "fx-h", 4))
       ),
-      group("", "fx-adt-a", h("small", {}, "AUTOPAN"), knob("SPEED", [], "red"), knob("DEPTH", ["", "", "OFF", ""], "blue"))
+      group("", "fx-adt-a", h("small", {}, "AUTOPAN"), knob("SPEED", [], "red", !1, [7, 32784, 33088]), knob("DEPTH", ["", "", "OFF", ""], "blue", !1, [8, 32768, 37888]))
     );
   }
   function backPanel() {
@@ -836,18 +903,29 @@
     tab.fxLib = !0, ui.page === "fx" && render();
   }
   function pageFx() {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e;
     (_b = (_a = tab).fx) != null || (_a.fx = 1), (_d = (_c = tab).fxView) != null || (_c.fxView = "front"), followSel(), scope.on("ui:sel", () => ui.page === "fx" && followSel() && render());
-    let n = tab.fx, snd = "fxs" + n, rtn = "fxr" + n, type = RACK[n - 1], slot2 = (i) => {
-      let t = RACK[i - 1], face = t ? h("span.fx-ico.fx-ico-" + t, {}, h("b", {}, ICON[t][0]), h("small", {}, ICON[t][1])) : h("span.fx-ico.fx-ico-empty", {}, "Empty", h("br"), "Rack"), el = ni(h("button.fx-slot" + (i === n ? ".active" : ""), { type: "button", onclick: () => (tab.fx = i, render()) }, face));
-      return el.title = "Not yet implemented: the FX type loaded in this slot is not read from the desk (selecting the slot works)", el;
+    let RACK = rack();
+    scope.on("fx", () => ui.page === "fx" && render());
+    let n = tab.fx, snd = "fxs" + n, rtn = "fxr" + n, type = RACK[n - 1];
+    unitNo = n;
+    let slot2 = (i) => {
+      let t = RACK[i - 1], face = t ? h("span.fx-ico.fx-ico-" + t, {}, h("b", {}, ICON[t][0]), h("small", {}, ICON[t][1])) : h("span.fx-ico.fx-ico-empty", {}, "Empty", h("br"), "Rack"), el = h("button.fx-slot" + (i === n ? ".active" : ""), { type: "button", onclick: () => (tab.fx = i, render()) }, face);
+      return el.title = S.fx ? presetOf(i) || "Empty rack" : "Not read from the desk yet", el;
     }, view = (id, a, b) => h("button" + (tab.fxView === id ? ".active" : ""), { type: "button", onclick: () => (tab.fxView = id, render()) }, a, h("br"), b), top = h(
       "div.fx-top",
       {},
       h("div.fx-unitname", {}, `FX Unit ${n}`),
-      h("div.fx-tap", {}, h("span", {}, "Global Tap Tempo:"), ni(h("span.vbtn", {}, "-- ms"))),
+      h("div.fx-tap", {}, h("span", {}, "Global Tap Tempo:"), S.fx ? h("span.vbtn", { title: "Tap to type a tempo in ms", onclick: () => {
+        let v = parseInt(prompt("Global Tap Tempo in ms", S.fx.tap), 10);
+        v >= 50 && v <= 2e3 && send({ t: "fxtap", v });
+      } }, `${S.fx.tap} ms`) : ni(h("span.vbtn", {}, "-- ms"))),
+      // prettier-ignore
       h("div.fx-fb", {}, view("front", "Front", "Panel"), view("back", "Back", "Panel"))
-    ), unit = tab.fxView === "back" ? backPanel() : type ? UNITS[type]() : h("div.fx-u.fx-empty"), fills = [], meter2 = (id, bars) => h("div.fx-meter", {}, ...Array.from({ length: bars }, () => {
+    ), other = () => {
+      var _a2, _b2;
+      return ni(h("div.fx-u.fx-empty", {}, h("p", {}, `FX type ${(_b2 = (_a2 = S.fx) == null ? void 0 : _a2.units[n - 1]) == null ? void 0 : _b2.code} "${presetOf(n)}": its panel is not drawn yet`)));
+    }, unit = tab.fxView === "back" ? backPanel() : type ? ((_e = UNITS[type]) != null ? _e : other)() : h("div.fx-u.fx-empty"), fills = [], meter2 = (id, bars) => h("div.fx-meter", {}, ...Array.from({ length: bars }, () => {
       let fill = h("i");
       return fills.push([id, fill]), h("span", {}, fill);
     }));
@@ -875,14 +953,40 @@
       ...tab.fxLib ? libraryPop() : []
     ];
   }
-  var RACK, ICON, selChanged, pbox, sw, group, UNITS, init_pages_fx = __esm({
+  var RACK_DEFAULT, ICON, rack, presetOf, unitNo, raw, selChanged, hz, fHz, FXFMT, sw, ledBtn, group, SMR_EXPERT, UNITS, init_pages_fx = __esm({
     "pages_fx.js"() {
       init_core();
       init_screen();
-      RACK = ["smr", "tap", "smr", "adt", null, null, null, null], ICON = { smr: ["SMR", "VERB"], tap: ["STEREO", "Tap Delay"], adt: ["A.D.T.", "DOUBLER"] }, selChanged = !0;
+      RACK_DEFAULT = ["smr", "tap", "smr", "adt", null, null, null, null], ICON = { smr: ["SMR", "VERB"], tap: ["STEREO", "Tap Delay"], adt: ["A.D.T.", "DOUBLER"], other: ["FX", "unit"] }, rack = () => S.fx ? S.fx.units.map((u) => u.type || null) : RACK_DEFAULT, presetOf = (n) => {
+        var _a, _b, _c;
+        return (_c = (_b = (_a = S.fx) == null ? void 0 : _a.units[n - 1]) == null ? void 0 : _b.preset) != null ? _c : "";
+      }, unitNo = 1, raw = (i) => {
+        var _a, _b, _c;
+        return (_c = (_b = (_a = S.fx) == null ? void 0 : _a.units[unitNo - 1]) == null ? void 0 : _b.p[i]) != null ? _c : null;
+      };
+      selChanged = !0;
       on("ui:sel", () => selChanged = !0);
-      pbox = (label) => h("div.fx-pv", {}, ni(h("span.fx-pvb", {}, "--")), h("small", {}, label));
-      sw = (a, b, cls = "") => h("div.fx-sw " + cls, {}, h("small", {}, a), ni(h("span.fx-swi")), h("small", {}, b)), group = (title, cls, ...kids) => h("div.fx-fs " + cls, {}, title ? h("em", {}, title) : null, ...kids);
+      hz = (w) => Math.pow(10, (w + 9218) / 15308), fHz = (f) => f >= 1e3 ? (f / 1e3).toFixed(f >= 1e4 ? 1 : 2) + "kHz" : f.toFixed(1) + " Hz", FXFMT = {
+        ms: (w) => Math.round((w - 32768) / 16) + " ms",
+        rawms: (w) => w + " ms",
+        // tap delay times are plain milliseconds
+        x: (w) => ((w - 32768) / 16).toFixed(1),
+        s: (w) => Math.pow(10, (w - 35747.5) / 5957.5).toFixed(2) + " s",
+        hz: (w) => fHz(hz(w)),
+        lfcut: (w) => w <= 10666 ? "Off" : fHz(hz(w)),
+        n: (w) => String(Math.floor((w - 32768) / 16)),
+        // whole numbers, shown rounded down like the desk
+        x1: (w) => ((w - 32768) / 16).toFixed(1),
+        db: (w) => w <= 22528 ? "Off" : ((w - 32768) / 256).toFixed(1) + " dB",
+        hzr: (w) => hz(w) >= 1e3 ? fHz(hz(w)) : Math.round(hz(w)) + "Hz"
+      };
+      sw = (a, b, cls = "", live2 = null, flip = !1) => h("div.fx-sw " + cls, {}, h("small", {}, a), live2 === null ? ni(h("span.fx-swi")) : liveSwitch(h("span.fx-swi"), live2, "on", flip), h("small", {}, b)), ledBtn = (label, i) => liveSwitch(h("span.fx-led-btn", {}, label), i, "lit"), group = (title, cls, ...kids) => h("div.fx-fs " + cls, {}, title ? h("em", {}, title) : null, ...kids), SMR_EXPERT = [
+        ["Reflections", [["Diffusion", 6, "n", 32768, 33088], ["Size", 7, "n", 32784, 32928], ["Shape", 8, "n", 32784, 33088], ["Ref Detail", 9, "n", 32768, 33088]]],
+        ["Echoes", [["Echo 1", 10, "ms", 33088, 35488], ["Echo 1 Level", 11, "db", 22528, 32768], ["Echo 2", 12, "ms", 33088, 35488], ["Echo 2 Level", 13, "db", 22528, 32768]]],
+        ["Decay Texture", [["Body Diffusion", 14, "n", 32768, 33088], ["Tail Diffusion", 15, "n", 32768, 33088], ["Mod Depth", 16, "n", 32784, 33088], ["Mod Speed", 17, "n", 32784, 33088]]],
+        ["Decay Spectrum", [["LF Decay", 18, "x1", 32608, 32848], ["LF XOver", 19, "hzr", 10699, 36707], ["Colour", 20, "x1", 32608, 32848], ["Colour Freq", 21, "hzr", 32098, 54709]]],
+        ["Reflection/Decay Level", [["Ref Level", 22, "db", 22528, 32768], ["Decay Level", 23, "db", 22528, 32768]]]
+      ];
       UNITS = { smr: unitSmr, tap: unitTap, adt: unitAdt };
     }
   });
@@ -2412,10 +2516,10 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
   }
   function prPreamp(s) {
     var _a;
-    let mix = !prIsIn(s), stereo2 = S.strips[s].kind === "st", cur = prSource(s), pend = !mix && ((_a = tab.prSrc) == null ? void 0 : _a.s) === s ? tab.prSrc : null, shown = pend != null ? pend : cur;
+    let mix = !prIsIn(s), stereo2 = S.strips[s].kind === "st", cur = prSource(s), pend = ((_a = tab.prSrc) == null ? void 0 : _a.s) === s ? tab.prSrc : null, shown = pend != null ? pend : cur;
     scope.on("patch", () => ui.page === "processing" && render());
-    let stage = (socket2) => (tab.prSrc = { s, src: shown.src, socket: Math.max(1, Math.min(128, socket2)) }, render()), sock = prBox(mix || shown.src === "none" ? "" : pend ? String(pend.socket) : cur.num, "pr-sock" + (pend ? " pend" : ""));
-    !mix && shown.src !== "none" && (sock.addEventListener("wheel", (e) => (e.preventDefault(), stage(shown.socket + (e.deltaY < 0 ? 1 : -1))), { passive: !1 }), sock.addEventListener("pointerdown", (e) => {
+    let stage = (socket2) => (tab.prSrc = { s, src: shown.src, socket: Math.max(1, Math.min(128, socket2)) }, render()), sock = prBox(shown.src === "none" ? "" : pend ? String(pend.socket) : cur.num, "pr-sock" + (pend ? " pend" : ""));
+    shown.src !== "none" && (sock.addEventListener("wheel", (e) => (e.preventDefault(), stage(shown.socket + (e.deltaY < 0 ? 1 : -1))), { passive: !1 }), sock.addEventListener("pointerdown", (e) => {
       let y0 = e.clientY;
       sock.setPointerCapture(e.pointerId), sock.addEventListener("pointerup", (ev) => Math.abs(ev.clientY - y0) > 6 && stage(shown.socket + Math.round((y0 - ev.clientY) / 12)), { once: !0 });
     }), sock.title = "Scroll or drag to change the socket, then Apply");
@@ -2424,8 +2528,8 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
     }, srcSel = panel("Source Select", "pr-srcsel", h(
       "div.row.pr-nowrap",
       {},
-      mix ? ni(prBox("Unassigned", "pr-type")) : prBox(prSrcLabel(shown.src), "pr-type" + (pend ? " pend" : ""), () => (tab.prPop = "src", render())),
-      mix ? ni(sock) : sock
+      prBox(prSrcLabel(shown.src), "pr-type" + (pend ? " pend" : ""), () => (tab.prPop = "src", render())),
+      sock
     )), okBox = h(
       "div.pnl.pr-confirm",
       {},
@@ -2435,7 +2539,7 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
       "div.row.spread" + (noPre ? ".pr-dim" : ""),
       {},
       ...mix ? [ni(hold(h("span.sqb.red", {}, "48V"))), ni(h("span.sqb", {}, "Pad")), ni(prStatic("Gain", ""))] : [hold(tile(s, "phantom", "48V", "red")), tile(s, "pad", "Pad"), tile(s, "gain", "Gain")]
-    )), image = stereo2 ? panel("Stereo Image", "pr-sub", h("span.pr-lbl", {}, "Mode"), ni(prBox("L / R")), ni(prStatic("Width", "Stereo"))) : null, delay = has(s, "delay.time") ? panel("Delay", "pr-sub", prDelayTile(s), inKey(s, "delay.on")) : null, trim = mix ? panel("Trim", "pr-sub", ni(h("div.inkey", {}, h("span", {}, "Polarity"), h("span.sqb.pr-blank"))), ni(prStatic("Trim", "0.0 dB"))) : panel("Trim", "pr-sub", h("div.inkey", {}, h("span", {}, "Polarity"), tile(s, "polarity", "", "pr-blank")), tile(s, "trim", "Trim")), model = mix ? h("div.pnl.pr-model", {}, h("p", {}, "Mix External Input"), h("p", {}, "Add signal from a single", h("br"), "mono or stereo input source", h("br"), "to the mix at unity gain")) : h("div.pnl.pr-model", {}, ni(h("p", {}, "Press Library to load", h("br"), "Preamp Model")));
+    )), image = stereo2 ? panel("Stereo Image", "pr-sub", h("span.pr-lbl", {}, "Mode"), ni(prBox("L / R")), ni(prStatic("Width", "Stereo"))) : null, delay = has(s, "delay.time") ? panel("Delay", "pr-sub", prDelayTile(s), inKey(s, "delay.on")) : null, trim = mix && !has(s, "trim") ? panel("Trim", "pr-sub", ni(h("div.inkey", {}, h("span", {}, "Polarity"), h("span.sqb.pr-blank"))), ni(prStatic("Trim", "0.0 dB"))) : panel("Trim", "pr-sub", h("div.inkey", {}, h("span", {}, "Polarity"), tile(s, "polarity", "", "pr-blank")), tile(s, "trim", "Trim")), model = mix ? h("div.pnl.pr-model", {}, h("p", {}, "Mix External Input"), h("p", {}, "Add signal from a single", h("br"), "mono or stereo input source", h("br"), "to the mix at unity gain")) : h("div.pnl.pr-model", {}, ni(h("p", {}, "Press Library to load", h("br"), "Preamp Model")));
     return h(
       "div.proc.pr-pre",
       {},
@@ -2459,7 +2563,7 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
       tab.prSrc = { s, src: id, socket: cur.socket || 1 }, tab.prPop = null, render();
     };
     return prPop("Source Select", "pr-srcpop", ...PR_SRC.map(([id, label]) => {
-      let live2 = id in { local: 1, slink: 1, usb: 1, ioport: 1 }, el = h("button.pr-libitem" + (id === cur.src ? ".on" : ""), { type: "button", onclick: live2 ? choose(id) : null }, label);
+      let live2 = id in { none: 1, local: 1, slink: 1, usb: 1, ioport: 1 }, el = h("button.pr-libitem" + (id === cur.src ? ".on" : ""), { type: "button", onclick: live2 ? choose(id) : null }, label);
       return live2 ? el : ni(el);
     }));
   }
@@ -2535,21 +2639,51 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
     );
   }
   function prRta(peq) {
-    let dial = (label, lo, hi, extra = null) => ni(h("div.pr-rdial", {}, h("span", {}, label), h("i.pr-knob"), h("div.pr-lohi", {}, h("small", {}, lo), h("small", {}, hi)), extra)), sw2 = (...opts) => h("div.pr-sw", {}, h("i"), h("div.pr-lohi", {}, ...opts.map((t) => h("small", {}, t))));
+    var _a;
+    let dial = (label, lo, hi, extra = null, k = null) => {
+      let knob2 = h("i.pr-knob"), el = h("div.pr-rdial", {}, h("span", {}, label), knob2, h("div.pr-lohi", {}, h("small", {}, lo), h("small", {}, hi)), extra), meta = k && pmeta("sys", k);
+      if (!meta) return ni(el);
+      scope.bind("sys", k, (v) => knob2.style.transform = `rotate(${(toPos(meta, v != null ? v : meta.def) - 0.5) * 270}deg)`);
+      let y0 = 0, p0 = 0, move = (e) => setParam("sys", k, fromPos(meta, Math.max(0, Math.min(1, p0 + (y0 - e.clientY) / 120))));
+      return knob2.style.touchAction = "none", knob2.onpointerdown = (e) => (knob2.setPointerCapture(e.pointerId), y0 = e.clientY, p0 = toPos(meta, valOr("sys", k)), knob2.onpointermove = move), knob2.onpointerup = knob2.onpointercancel = () => knob2.onpointermove = null, el;
+    }, sw2 = (...opts) => h("div.pr-sw", {}, h("i"), h("div.pr-lohi", {}, ...opts.map((t) => h("small", {}, t)))), mode = () => {
+      if (!pmeta("sys", "rta.mode")) return sw2("Max", "Off", "Peak");
+      let bar2 = h("i"), el = h("div.pr-sw", { title: "Tap to change", onclick: () => {
+        var _a2;
+        return setParam("sys", "rta.mode", (((_a2 = valOr("sys", "rta.mode")) != null ? _a2 : 0) + 1) % 3);
+      } }, bar2, h("div.pr-lohi", {}, ...["Max", "Off", "Peak"].map((t) => h("small", {}, t))));
+      return scope.bind("sys", "rta.mode", (v) => {
+        let a = (v != null ? v : 2) * 100 / 3;
+        bar2.style.background = `linear-gradient(90deg, #0c1826 ${a}%, #fff ${a}%, #fff ${a + 33.4}%, #0c1826 ${a + 33.4}%)`;
+      }), el;
+    }, lf = () => {
+      let el = h("button.sqb.pr-lf", { type: "button" }, "LF", h("br"), "Damping");
+      return pmeta("sys", "rta.lf") ? (el.onclick = () => toggle("sys", "rta.lf"), scope.bind("sys", "rta.lf", (v) => el.classList.toggle("on", !!v)), el) : ni(el);
+    };
     return h(
       "div.pnl.pr-rta.grow",
       {},
       h("div.pr-rtah", {}, "RTA SETTINGS"),
-      dial("Average", "Slow", "Fast", peq ? sw2("Bar", "Line") : null),
-      dial("Max / Peak", "Slow", "Fast", sw2("Max", "Off", "Peak")),
-      h("div.col", {}, dial("Trim", "Lo", "Hi"), peq ? dial("Opacity", "Lo", "Hi") : null),
-      ni(h("button.sqb.pr-lf", { type: "button" }, "LF", h("br"), "Damping")),
-      h("div.pr-rsrc", {}, h("span", {}, "Source"), ni(prBox("Selected Channel", "pr-type")), ni(h("button.sqb.on", { type: "button" }, "Follow This Device"))),
+      dial("Average", "Slow", "Fast", peq ? ni(sw2("Bar", "Line")) : null, "rta.avg"),
+      dial("Max / Peak", "Slow", "Fast", mode(), "rta.peak"),
+      h("div.col", {}, dial("Trim", "Lo", "Hi", null, "rta.trim"), peq ? dial("Opacity", "Lo", "Hi") : null),
+      lf(),
+      h("div.pr-rsrc", {}, h("span", {}, "Source"), (_a = cycleBtn("sys", "rta.source", [1, 2], "vsel pr-rsel")) != null ? _a : ni(prBox("Selected Channel", "pr-type")), ni(h("button.sqb.on", { type: "button" }, "Follow This Device"))),
       h("div.pr-rsrc", {}, h("span", {}, "RTA"), ni(h("button.sqb.on", { type: "button" }, "On")))
     );
   }
   function prGeq(s) {
-    let band = (f) => h("div.pr-gf", {}, h("div.pr-gslot", {}, h("b")), h("span", {}, f));
+    var _a;
+    let band = (f, i) => {
+      let k = "geq." + (i + 1), knob2 = h("b"), slot2 = h("div.pr-gslot", {}, knob2), el = h("div.pr-gf", {}, slot2, h("span", {}, f));
+      if (!has(s, k)) return ni(el);
+      scope.bind(s, k, (v) => (knob2.style.top = 100 - ((v != null ? v : 0) + 12) / 24 * 100 + "%", el.title = `${f} Hz: ${fmt(s, k, v)}`));
+      let move = (e) => {
+        let r = slot2.getBoundingClientRect();
+        setParam(s, k, Math.max(-12, Math.min(12, Math.round(((r.bottom - e.clientY) / r.height * 24 - 12) * 2) / 2)));
+      };
+      return el.style.touchAction = "none", el.onpointerdown = (e) => (el.setPointerCapture(e.pointerId), move(e), el.onpointermove = move), el.onpointerup = el.onpointercancel = () => el.onpointermove = null, el.ondblclick = () => setParam(s, k, 0), el;
+    };
     return h(
       "div.proc.pr-geq",
       {},
@@ -2561,11 +2695,11 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
           "div.pr-geqb",
           {},
           prScale(["+12", "+6", "0", "-6", "-12"], "pr-geqscale"),
-          ni(h("div.pr-gbands", {}, ...PR_GEQ.map(band))),
+          h("div.pr-gbands", {}, ...PR_GEQ.map(band)),
           h("div.pr-mcol", {}, prLevel(s), prScale(PR_LVL))
         )
       ),
-      h("div.pr-dynrow.pr-geqbot", {}, prRta(!1), h("div.pnl.pr-inp", {}, ni(prRound("In"))))
+      h("div.pr-dynrow.pr-geqbot", {}, prRta(!1), h("div.pnl.pr-inp", {}, (_a = inKey(s, "geq.on")) != null ? _a : ni(prRound("In"))))
     );
   }
   function prPeq(s) {
@@ -2649,7 +2783,7 @@ LR assigned`, "Channel faders = -inf dB", "Auxes = pre-fade, post-EQ", "Master f
     let s = ui.sel, blocks = procBlocks(s), bankView = tab.procView === "bank" || !blocks.length;
     !bankView && !blocks.includes(tab.processing) && (tab.processing = blocks[0]);
     let view = bankView ? "bank" : tab.processing, lib = prLibFor(s, view);
-    scope.on("library", () => (tab.prPop = tab.prPop === "lib" ? null : lib ? "lib" : null, render())), tab.prPop === "lib" && !lib && (tab.prPop = null), tab.prPop === "src" && (view !== "preamp" || !prIsIn(s)) && (tab.prPop = null);
+    scope.on("library", () => (tab.prPop = tab.prPop === "lib" ? null : lib ? "lib" : null, render())), tab.prPop === "lib" && !lib && (tab.prPop = null), tab.prPop === "src" && view !== "preamp" && (tab.prPop = null);
     let pop = tab.prPop === "lib" ? prLibPop(lib) : tab.prPop === "name" ? prNamePop(s) : tab.prPop === "src" ? prSrcPop(s) : null, libKey = lib ? h("button.pr-libkey", { type: "button", title: "Library", onclick: () => (tab.prPop = "lib", render()) }, "Library") : null, select = (id) => ui.sel === id ? render() : setUi("sel", id);
     if (bankView) {
       let layer = (_a = layers()[ui.layer]) != null ? _a : [], bank = h("div.bank.pr-bank", { onscroll: () => tab.prBankX = bank.scrollLeft }, ...layer.map((id) => id && S.strips[id] ? chanCol2(id, id === s ? "sel" : "", (what) => {

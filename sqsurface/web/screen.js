@@ -459,13 +459,13 @@ const prSrcLabel = (src) => PR_SRC.find(([id]) => id === src)?.[1] ?? 'Unassigne
 function prPreamp(s) {
   const mix = !prIsIn(s), stereo = S.strips[s].kind === 'st'; // prettier-ignore
   const cur = prSource(s);
-  const pend = !mix && tab.prSrc?.s === s ? tab.prSrc : null;
+  const pend = tab.prSrc?.s === s ? tab.prSrc : null;
   const shown = pend ?? cur;
   scope.on('patch', () => ui.page === 'processing' && render());
   const stage = (socket) => ((tab.prSrc = { s, src: shown.src, socket: Math.max(1, Math.min(128, socket)) }), render());
   // Socket number: wheel or vertical drag steps through the sockets, then Apply patches it.
-  const sock = prBox(mix || shown.src === 'none' ? '' : pend ? String(pend.socket) : cur.num, 'pr-sock' + (pend ? ' pend' : ''));
-  if (!mix && shown.src !== 'none') {
+  const sock = prBox(shown.src === 'none' ? '' : pend ? String(pend.socket) : cur.num, 'pr-sock' + (pend ? ' pend' : ''));
+  if (shown.src !== 'none') {
     sock.addEventListener('wheel', (e) => (e.preventDefault(), stage(shown.socket + (e.deltaY < 0 ? 1 : -1))), { passive: false });
     sock.addEventListener('pointerdown', (e) => {
       const y0 = e.clientY;
@@ -481,8 +481,8 @@ function prPreamp(s) {
     render();
   };
   const srcSel = panel('Source Select', 'pr-srcsel', h('div.row.pr-nowrap', {},
-    mix ? ni(prBox('Unassigned', 'pr-type')) : prBox(prSrcLabel(shown.src), 'pr-type' + (pend ? ' pend' : ''), () => ((tab.prPop = 'src'), render())),
-    mix ? ni(sock) : sock)); // prettier-ignore
+    prBox(prSrcLabel(shown.src), 'pr-type' + (pend ? ' pend' : ''), () => ((tab.prPop = 'src'), render())),
+    sock)); // prettier-ignore
   const okBox = h('div.pnl.pr-confirm', {},
     h('button.sqb' + (pend ? '.go' : '.off'), { type: 'button', onclick: () => pend && apply() }, 'Apply'),
     h('button.sqb' + (pend ? '' : '.off'), { type: 'button', onclick: () => pend && ((tab.prSrc = null), render()) }, 'Cancel'));
@@ -493,7 +493,7 @@ function prPreamp(s) {
     ...(mix ? [ni(hold(h('span.sqb.red', {}, '48V'))), ni(h('span.sqb', {}, 'Pad')), ni(prStatic('Gain', ''))] : [hold(tile(s, 'phantom', '48V', 'red')), tile(s, 'pad', 'Pad'), tile(s, 'gain', 'Gain')]))); // prettier-ignore
   const image = stereo ? panel('Stereo Image', 'pr-sub', h('span.pr-lbl', {}, 'Mode'), ni(prBox('L / R')), ni(prStatic('Width', 'Stereo'))) : null;
   const delay = has(s, 'delay.time') ? panel('Delay', 'pr-sub', prDelayTile(s), inKey(s, 'delay.on')) : null;
-  const trim = mix
+  const trim = mix && !has(s, 'trim')
     ? panel('Trim', 'pr-sub', ni(h('div.inkey', {}, h('span', {}, 'Polarity'), h('span.sqb.pr-blank'))), ni(prStatic('Trim', '0.0 dB')))
     : panel('Trim', 'pr-sub', h('div.inkey', {}, h('span', {}, 'Polarity'), tile(s, 'polarity', '', 'pr-blank')), tile(s, 'trim', 'Trim'));
   const model = mix
@@ -517,7 +517,7 @@ function prSrcPop(s) {
     render();
   };
   return prPop('Source Select', 'pr-srcpop', ...PR_SRC.map(([id, label]) => {
-    const live = id in { local: 1, slink: 1, usb: 1, ioport: 1 };
+    const live = id in { none: 1, local: 1, slink: 1, usb: 1, ioport: 1 };
     const el = h('button.pr-libitem' + (id === cur.src ? '.on' : ''), { type: 'button', onclick: live ? choose(id) : null }, label);
     return live ? el : ni(el);
   })); // prettier-ignore
@@ -591,29 +591,72 @@ function prInsert(s) {
 
 /** RTA SETTINGS strip shared by the GEQ (7.6, 9.2) and PEQ (9.2) screens. Not exposed by the protocol. */
 function prRta(peq) {
-  const dial = (label, lo, hi, extra = null) => ni(h('div.pr-rdial', {}, h('span', {}, label), h('i.pr-knob'), h('div.pr-lohi', {}, h('small', {}, lo), h('small', {}, hi)), extra));
+  // Dial: drag up / down. The desk shows no value for these, only the pointer.
+  const dial = (label, lo, hi, extra = null, k = null) => {
+    const knob = h('i.pr-knob');
+    const el = h('div.pr-rdial', {}, h('span', {}, label), knob, h('div.pr-lohi', {}, h('small', {}, lo), h('small', {}, hi)), extra);
+    const meta = k && pmeta('sys', k);
+    if (!meta) return ni(el);
+    scope.bind('sys', k, (v) => (knob.style.transform = `rotate(${(toPos(meta, v ?? meta.def) - 0.5) * 270}deg)`));
+    let y0 = 0, p0 = 0; // prettier-ignore
+    const move = (e) => setParam('sys', k, fromPos(meta, Math.max(0, Math.min(1, p0 + (y0 - e.clientY) / 120))));
+    knob.style.touchAction = 'none';
+    knob.onpointerdown = (e) => (knob.setPointerCapture(e.pointerId), (y0 = e.clientY), (p0 = toPos(meta, valOr('sys', k))), (knob.onpointermove = move));
+    knob.onpointerup = knob.onpointercancel = () => (knob.onpointermove = null);
+    return el;
+  };
   const sw = (...opts) => h('div.pr-sw', {}, h('i'), h('div.pr-lohi', {}, ...opts.map((t) => h('small', {}, t))));
+  // Max / Off / Peak slider: tap to step through the three positions.
+  const mode = () => {
+    if (!pmeta('sys', 'rta.mode')) return sw('Max', 'Off', 'Peak');
+    const bar = h('i'), el = h('div.pr-sw', { title: 'Tap to change', onclick: () => setParam('sys', 'rta.mode', ((valOr('sys', 'rta.mode') ?? 0) + 1) % 3) }, bar, h('div.pr-lohi', {}, ...['Max', 'Off', 'Peak'].map((t) => h('small', {}, t)))); // prettier-ignore
+    scope.bind('sys', 'rta.mode', (v) => { const a = ((v ?? 2) * 100) / 3; bar.style.background = `linear-gradient(90deg, #0c1826 ${a}%, #fff ${a}%, #fff ${a + 33.4}%, #0c1826 ${a + 33.4}%)`; }); // prettier-ignore
+    return el;
+  };
+  const lf = () => {
+    const el = h('button.sqb.pr-lf', { type: 'button' }, 'LF', h('br'), 'Damping');
+    if (!pmeta('sys', 'rta.lf')) return ni(el);
+    el.onclick = () => toggle('sys', 'rta.lf');
+    scope.bind('sys', 'rta.lf', (v) => el.classList.toggle('on', !!v));
+    return el;
+  };
   return h('div.pnl.pr-rta.grow', {},
     h('div.pr-rtah', {}, 'RTA SETTINGS'),
-    dial('Average', 'Slow', 'Fast', peq ? sw('Bar', 'Line') : null),
-    dial('Max / Peak', 'Slow', 'Fast', sw('Max', 'Off', 'Peak')),
-    h('div.col', {}, dial('Trim', 'Lo', 'Hi'), peq ? dial('Opacity', 'Lo', 'Hi') : null),
-    ni(h('button.sqb.pr-lf', { type: 'button' }, 'LF', h('br'), 'Damping')),
-    h('div.pr-rsrc', {}, h('span', {}, 'Source'), ni(prBox('Selected Channel', 'pr-type')), ni(h('button.sqb.on', { type: 'button' }, 'Follow This Device'))),
+    dial('Average', 'Slow', 'Fast', peq ? ni(sw('Bar', 'Line')) : null, 'rta.avg'),
+    dial('Max / Peak', 'Slow', 'Fast', mode(), 'rta.peak'),
+    h('div.col', {}, dial('Trim', 'Lo', 'Hi', null, 'rta.trim'), peq ? dial('Opacity', 'Lo', 'Hi') : null),
+    lf(),
+    h('div.pr-rsrc', {}, h('span', {}, 'Source'), cycleBtn('sys', 'rta.source', [1, 2], 'vsel pr-rsel') ?? ni(prBox('Selected Channel', 'pr-type')), ni(h('button.sqb.on', { type: 'button' }, 'Follow This Device'))),
     h('div.pr-rsrc', {}, h('span', {}, 'RTA'), ni(h('button.sqb.on', { type: 'button' }, 'On')))); // prettier-ignore
 }
 
 /** GEQ screen of mix channels (7.6): 28 bands, +/-12 dB. Drawn flat: the protocol has no GEQ parameters. */
 function prGeq(s) {
-  const band = (f) => h('div.pr-gf', {}, h('div.pr-gslot', {}, h('b')), h('span', {}, f));
+  // One fader per band: drag to set (0.5 dB steps), double tap for 0 dB.
+  const band = (f, i) => {
+    const k = 'geq.' + (i + 1);
+    const knob = h('b'), slot = h('div.pr-gslot', {}, knob); // prettier-ignore
+    const el = h('div.pr-gf', {}, slot, h('span', {}, f));
+    if (!has(s, k)) return ni(el);
+    scope.bind(s, k, (v) => ((knob.style.top = 100 - (((v ?? 0) + 12) / 24) * 100 + '%'), (el.title = `${f} Hz: ${fmt(s, k, v)}`)));
+    const move = (e) => {
+      const r = slot.getBoundingClientRect();
+      setParam(s, k, Math.max(-12, Math.min(12, Math.round((((r.bottom - e.clientY) / r.height) * 24 - 12) * 2) / 2)));
+    };
+    el.style.touchAction = 'none';
+    el.onpointerdown = (e) => (el.setPointerCapture(e.pointerId), move(e), (el.onpointermove = move));
+    el.onpointerup = el.onpointercancel = () => (el.onpointermove = null);
+    el.ondblclick = () => setParam(s, k, 0);
+    return el;
+  };
   return h('div.proc.pr-geq', {},
     h('div.pnl.pr-geqmain.grow', {},
       h('div.pr-geqh', {}, 'Constant-Q'),
       h('div.pr-geqb', {},
         prScale(['+12', '+6', '0', '-6', '-12'], 'pr-geqscale'),
-        ni(h('div.pr-gbands', {}, ...PR_GEQ.map(band))),
+        h('div.pr-gbands', {}, ...PR_GEQ.map(band)),
         h('div.pr-mcol', {}, prLevel(s), prScale(PR_LVL)))),
-    h('div.pr-dynrow.pr-geqbot', {}, prRta(false), h('div.pnl.pr-inp', {}, ni(prRound('In'))))); // prettier-ignore
+    h('div.pr-dynrow.pr-geqbot', {}, prRta(false), h('div.pnl.pr-inp', {}, inKey(s, 'geq.on') ?? ni(prRound('In'))))); // prettier-ignore
 }
 
 /** PEQ screen (7.7) with its RTA settings view (9.2). */
@@ -709,7 +752,7 @@ function pageProcessing() {
   // The Library key (surface) opens the library of the screen in view: fire('library') toggles it.
   scope.on('library', () => ((tab.prPop = tab.prPop === 'lib' ? null : lib ? 'lib' : null), render()));
   if (tab.prPop === 'lib' && !lib) tab.prPop = null;
-  if (tab.prPop === 'src' && (view !== 'preamp' || !prIsIn(s))) tab.prPop = null;
+  if (tab.prPop === 'src' && view !== 'preamp') tab.prPop = null;
   const pop = tab.prPop === 'lib' ? prLibPop(lib) : tab.prPop === 'name' ? prNamePop(s) : tab.prPop === 'src' ? prSrcPop(s) : null;
   const libKey = lib ? h('button.pr-libkey', { type: 'button', title: 'Library', onclick: () => ((tab.prPop = 'lib'), render()) }, 'Library') : null;
   const select = (id) => (ui.sel === id ? render() : setUi('sel', id));

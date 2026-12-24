@@ -1400,3 +1400,20 @@ span.sc-btn { cursor: default; }
 .su-li { flex: none; height: 30px; padding: 0 10px; text-align: left; font: inherit; font-weight: 700; color: #fff; background: #16242c; border: 2px solid #fff; border-radius: 3px; cursor: pointer; }
 .su-li.on { background: #e6f000; color: #fff; text-shadow: 0 0 2px #000; border-color: #e6f000; }
 .su-li.ni { opacity: 0.6; cursor: default; }
+/* FX: live two-position switch, lever to the right when on */
+.fx-sw.fx-h .fx-swi { position: relative; cursor: pointer; }
+.fx-sw.fx-h .fx-swi::after { content: ""; position: absolute; top: 1px; left: 1px; width: 9px; height: 7px; border-radius: 4px; background: #ff5a4d; }
+.fx-sw.fx-h .fx-swi.on::after { left: auto; right: 1px; }
+.fx-kc { cursor: ns-resize; }
+.fx-smr-pg { align-self: center; font-size: 12px; }
+.fx-pvb.fx-small { cursor: pointer; }
+.fx-pvb.fx-small.active { border-color: #fff; box-shadow: 0 0 6px #fff; }
+.fx-smr-exp .fx-pv small { white-space: nowrap; }
+/* FX tap delay: live upright switches (lever sits at the legend it points to), LED buttons, tap LEDs */
+.fx-sw:not(.fx-h) .fx-swi { position: relative; top: -3px; cursor: pointer; }
+.fx-sw:not(.fx-h) .fx-swi.on { top: 3px; }
+.fx-led-btn { cursor: pointer; }
+.fx-led-btn.lit { box-shadow: inset 0 3px 0 #ffb347; color: #ffd9a0; }
+.fx-tled { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: #c98a3c; border: 1px solid #000; }
+.fx-tap-mid { align-items: center; gap: 4px; }
+.fx-tapd .fx-pvb { background: radial-gradient(#666, #111); border-color: #000; width: 60px; }

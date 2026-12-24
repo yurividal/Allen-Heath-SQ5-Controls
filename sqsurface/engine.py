@@ -55,6 +55,7 @@ class Engine:
         self.layers: list[list[str | None]] | None = None
         self.colors: dict[str, str | None] = {}
         self.groups: dict[str, list[int]] = {}  # strip id -> [DCA membership bits, mute group bits]
+        self.fx: Msg | None = None  # {"units": 8 x {type, code, preset, p: raw parameters}, "tap": ms}
         self.gangs: Msg | None = None  # {"members": 8 lists of strip ids, "attrs": 8 bit masks}
         self.softkeys: list[Msg] | None = None
         self.patch: Msg | None = None
@@ -80,6 +81,8 @@ class Engine:
         self.monitor: deque[str] = deque(maxlen=400)
         self.meter_packets = 0
         self._meter_v: dict[str, float] = {}
+        self._fx_guard = 0.0
+        self._desk_sel: int | None = None  # address of the channel selected on the desk, once seen
         self._pafl_strips = [s for s in self.reg.strips if self.reg.param(s, "pafl") is not None]
         self._meter_gr: dict[str, list[float]] = {}
         self._meter_sent = 0.0
@@ -97,6 +100,7 @@ class Engine:
         self.colors = {}
         self.groups = {}
         self.gangs = None
+        self.fx = None
         self.softkeys = None
         self.patch = None
         self._pre_idx = {}
@@ -118,6 +122,7 @@ class Engine:
             "colors": self.colors,
             "groups": self.groups,
             "gangs": self.gangs,
+            "fx": self.fx,
             "softkeys": self.softkeys,
             "patch": self.patch,
             "conn": self.conn,
@@ -238,6 +243,12 @@ class Engine:
                 self._emit({"t": "p", "s": strip.id, "k": key, "v": self.values[strip.id].get(key)})
                 return  # no preamp on this source (e.g. USB): put the control back
             frame = p.Dsp(prm.b0, prm.cat, prm.reg, src[1], src[0], prm.codec.to_wire(value))
+        elif prm.anymod:
+            # The desk sends these with the channel selected on it; without one, leave the control alone.
+            if self._desk_sel is None:
+                self._emit({"t": "p", "s": strip.id, "k": key, "v": self.values[strip.id].get(key)})
+                return
+            frame = p.Dsp(prm.b0, prm.cat, prm.reg, prm.ch, self._desk_sel, prm.codec.to_wire(value))
         else:
             frame = prm.frame(addr, value)
         # Store what the desk will actually hold (clamped + quantised to wire resolution).
@@ -279,6 +290,13 @@ class Engine:
         if d.cat == 0x0B and d.reg == 0x10:
             self._on_talk_key(d.ch != 0)
             return
+        if d.cat == 0x34 and d.reg == 0x0C and d.val == 1:
+            self._desk_sel = d.mod  # RTA follows the selected channel: sent on every Sel press
+        elif d.cat == 0x17 and d.reg == 0x0C:
+            self._fx_live(d.ch, d.mod, d.val)  # an FX parameter moved on the desk
+            return
+        elif d.cat == 0x09 and d.reg == 0x0C and d.val & 0xFF == 1:
+            self._desk_sel = d.val >> 8  # a Sel key on the desk: [strip][0][1][channel]
         hit = self.reg.resolve_sys(d)  # first: the talkback preamp shares the preamp registers
         if hit is None and d.cat == 0x0C:
             self._on_preamp_dsp(d)
@@ -408,6 +426,7 @@ class Engine:
             self._store(strip, prm.key, prm.codec.from_wire(raw))
         self._parse_idents(blob)
         self._parse_gangs(blob)
+        self._parse_fx(blob)
         self._parse_layers(blob)
         self._parse_softkeys(blob)
         self._parse_patch(blob)
@@ -447,7 +466,7 @@ class Engine:
             return
         ins: dict[str, str] = {}
         for s in self.reg.strips:
-            if s.kind != "ip":
+            if s.kind != "ip" and s.kind not in pm.MIXES:  # input source, or the Mix Ext In of a mix
                 continue
             o = 884 + s.addr * 336
             sock, kind = blob[o + pm.CH_SRC_OFF] | (blob[o + pm.CH_SRC_OFF + 1] << 8), blob[o + pm.CH_SRC_TYPE]
@@ -493,6 +512,50 @@ class Engine:
                 if self.groups.get(s.id) != grp:
                     self.groups[s.id] = grp
                     self._emit({"t": "grp", "s": s.id, "v": grp})
+
+    def _parse_fx(self, blob: bytes) -> None:
+        """FX rack: the effect type, preset name and raw parameters of each engine, and the tap tempo."""
+        if blob[pm.FX_MARK : pm.FX_MARK + 4] != b"\x0d\xa5\xa5\xa5":
+            return
+        if time.monotonic() < self._fx_guard:
+            return  # a parameter was just moved here: let the desk settle before re-reading
+        units: list[Msg] = []
+        for u in range(pm.FX_UNITS):
+            o = pm.FX_BASE + u * pm.FX_STRIDE
+            code = blob[o + 1]
+            name = bytes(blob[o + 2 : o + 2 + pm.FX_NAME_LEN]).split(b"\0", 1)[0].decode("latin-1", "replace")
+            vals = [blob[o + 22 + i * 2] | (blob[o + 23 + i * 2] << 8) for i in range(pm.FX_PARAMS)]
+            units.append({"type": pm.FX_TYPES.get(code, "other"), "code": code, "preset": name, "p": vals})
+        fx: Msg = {"units": units, "tap": blob[pm.FX_TAP] | (blob[pm.FX_TAP + 1] << 8)}
+        if fx != self.fx:
+            self.fx = fx
+            self._emit({"t": "fx", "v": fx})
+
+    def fx_param(self, unit: int, param: int, raw: int) -> None:
+        """Set one parameter of an FX engine to a raw value (as captured: f7 40 17 0c unit param value)."""
+        if self.fx is None or not (0 <= unit < pm.FX_UNITS and 0 <= param < pm.FX_PARAMS):
+            return
+        raw = max(0, min(0xFFFF, int(raw)))
+        if self._send(p.raw_dsp(0x40, 0x17, 0x0C, unit, param, raw & 0xFF, raw >> 8)):
+            self._fx_live(unit, param, raw)
+            self._fx_guard = time.monotonic() + BLOB_GUARD_S
+            self._reread_until = time.monotonic() + BLOB_GUARD_S + 2.5
+
+    def fx_tap(self, ms: int) -> None:
+        """Global Tap Tempo in ms (f7 40 15 22 lo hi 00 00, as the desk sends when it is dialled).
+
+        The desk's own limits were not captured, so only 50..2000 ms is accepted here.
+        """
+        ms = int(ms)
+        if self.fx is not None and 50 <= ms <= 2000 and self._send(p.raw_dsp(0x40, 0x15, 0x22, ms & 0xFF, ms >> 8, 0, 0)):
+            self._reread_until = time.monotonic() + BLOB_GUARD_S + 2.5
+
+    def _fx_live(self, unit: int, param: int, raw: int) -> None:
+        if self.fx is None or not (0 <= unit < pm.FX_UNITS and 0 <= param < pm.FX_PARAMS):
+            return
+        if self.fx["units"][unit]["p"][param] != raw:
+            self.fx["units"][unit]["p"][param] = raw
+            self._emit({"t": "fxp", "u": unit, "i": param, "v": raw})
 
     def _parse_gangs(self, blob: bytes) -> None:
         """Input ganging (Setup > Ganging on the desk): members per gang and the linked attributes."""
@@ -788,6 +851,10 @@ class Engine:
 
     def patch_input(self, source: str, socket: int, strip_id: str) -> None:
         strip = self.reg.by_id.get(strip_id)
+        if strip is not None and source == "none":
+            # Unassign, as captured on an Aux's Mix Ext In: f7 38 0b 0c 00 00 <ch> 20
+            self._send(p.raw_dsp(0x38, 0x0B, 0x0C, 0x00, 0x00, strip.addr, 0x20))
+            return
         if strip is None or source not in PATCH_IN_SOURCES:
             return
         self._send(p.raw_dsp(0x0B, 0x0B, 0x0D, (int(socket) - 1) & 0xFF, PATCH_IN_SOURCES[source], strip.addr, 0x20))

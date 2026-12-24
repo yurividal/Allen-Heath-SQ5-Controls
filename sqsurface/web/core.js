@@ -16,6 +16,7 @@ export const S = {
   softkeys: null, // SoftKey assignments as read from the desk (16 keys)
   patch: null, // { in: {ip1: 'Local 1'}, out: [{i, s, lr, txt}] } as read from the desk
   groups: {}, // id -> [DCA membership bits, mute group bits]
+  fx: null, // FX rack read from the desk: { units: 8 x { type, code, preset, p: raw values }, tap: ms }
   gangs: null, // { members: 8 lists of strip ids, attrs: 8 bit masks } read from the desk
   colors: {}, // LCD colours as read from the desk: id -> '#rrggbb' | null (none)
   cfg: {}, // persisted, shared UI settings: softkeys, talkback
@@ -102,7 +103,7 @@ function apply(m) {
       fire('hello');
       break;
     case 'snap':
-      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, groups: m.groups ?? {}, gangs: m.gangs ?? null, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
+      Object.assign(S, { values: m.values, names: m.names, scenes: m.scenes, sceneCurrent: m.sceneCurrent, sceneSelected: m.sceneSelected, talk: m.talk, conn: m.conn, layers: m.layers ?? null, colors: m.colors ?? {}, groups: m.groups ?? {}, gangs: m.gangs ?? null, fx: m.fx ?? null, softkeys: m.softkeys ?? null, patch: m.patch ?? null });
       fire('snap');
       break;
     case 'batch':
@@ -115,6 +116,14 @@ function apply(m) {
     case 'name':
       S.names[m.s] = m.v;
       fire('name', m.s);
+      break;
+    case 'fx':
+      S.fx = m.v;
+      fire('fx');
+      break;
+    case 'fxp':
+      if (S.fx) S.fx.units[m.u].p[m.i] = m.v;
+      fire('fxp', m.u, m.i);
       break;
     case 'gangs':
       S.gangs = m.v;
@@ -329,6 +338,7 @@ export function fmt(s, k, v = val(s, k)) {
       if (k.endsWith('.width')) return (S.meta.peqWidths[v]?.[0] ?? '?') + ' oct';
       if (k === 'comp.sc.type') return S.meta.scFilters[v] ?? `Type ${v}`;
       if (k === 'sg.type') return S.meta.sigTypes[v] ?? `Type ${v}`;
+      if (k === 'rta.source') return v === 2 ? 'Fixed Channel' : 'Selected Channel';
       if (k === 'pafl.source') return S.meta.paflSources[v] ?? `Source ${v}`;
       if (k === 'surf.delayunits') return S.meta.delayUnits[v] ?? `Unit ${v}`;
       return String(v);

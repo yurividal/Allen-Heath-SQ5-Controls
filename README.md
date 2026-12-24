@@ -19,6 +19,8 @@ Screenshots are from practice mode.
 ## What it does
 
 - Faders, mutes, pans, sends, preamp gain and 48V, HPF, gate, EQ, compressor, mute groups, DCAs, scenes.
+- Graphic EQ on every mix, insert in/out, external inputs on mixes, RTA settings.
+- FX rack: shows what is loaded in each of the 8 slots and controls the SMR Reverb (with its Expert pages), Stereo Tap Delay and ADT Doubler, plus the global tap tempo.
 - Mirrors the desk: channel names, colours, layers A-F, soft keys and patching are read from the mixer.
 - Works with local and stage box inputs.
 - Practice mode: a simulated desk to learn on or try things safely.
@@ -136,12 +138,11 @@ desk. These are the gaps:
 | Scenes | Global Filters | Only the "Patch" filter located |
 | Scenes | Safes | Located on the desk, no page yet |
 | Processing | Compressor side chain source (keying from another channel) | Located on the desk, not in the app |
-| Processing | Pad and Insert: can be switched, but their state is not read from the desk | Needs capture |
-| Processing | Insert assignment, Ext In on mixes | Needs capture |
-| Processing | Graphic EQ on mixes | Needs capture |
+| Processing | Insert assignment; Mix Ext In socket preamp (gain, 48V, pad) and Signal Generator as its source | Needs capture |
+| Processing | RTA: On and Follow This Device (the desk sends no message for them); the RTA display itself; GEQ on faders (Fader Flip) | Needs capture |
 | Routing | All Pre / All Post, Pre/Post for groups, mixes and matrix sources, pan of sends to stereo mixes | Needs capture |
 | Routing | Direct Out | Needs capture |
-| FX | Effect type, presets and effect parameters; FX engines 5-8 | Needs capture |
+| FX | Loading effects and presets from the Library; Back Panel routing; SMR reverb model name; front panels of effect types other than SMR Reverb, Stereo Tap Delay and ADT Doubler | Needs capture |
 | Meters | Stereo inputs, FX sends and returns, groups, USB, RTA | Needs capture |
 | Setup | Talkback source select; PAFL external input | Needs capture |
 | Setup | Digital I/O, I/O Port, Mixer Config, Network Setup and Users pages: drawn only | Needs capture |
